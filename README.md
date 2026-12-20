@@ -59,7 +59,7 @@ Si le pare-feu Proxmox est actif, autorisez le port TCP 8009 (Datacenter > Firew
 - Journal d'audit de toutes les actions.
 
 **Techniciens (rôle unique « Modérateur »)**
-- Voir les VPS, démarrer, arrêter, redémarrer, console, créer de nouvelles VM.
+- Voir les VPS, démarrer, arrêter, redémarrer, console, créer de nouvelles **VM** et de nouveaux **conteneurs (CT)** depuis le portail.
 - Impossible : supprimer une VM, changer un rôle, toucher à l'hôte, aux utilisateurs ou aux permissions.
 
 ## Sécurité

@@ -54,6 +54,7 @@ USERNAME_RE = re.compile(r"^[a-z][a-z0-9._-]{2,31}$")
 RESERVED = {"root", "admin", "administrator", "panamehost-svc", "pveadmin"}
 NODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$")
 IDENT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+TPL_RE = re.compile(r"^[A-Za-z0-9_.-]+:vztmpl/[A-Za-z0-9_.+-]+$")
 ISO_RE = re.compile(r"^[A-Za-z0-9_.-]+:iso/[A-Za-z0-9_. +()-]+$")
 VMNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$")
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$")
@@ -580,7 +581,8 @@ def h_meta(c):
     nodes = pve("GET", "/nodes", token=True) or []
     names = sorted(n["node"] for n in nodes if n.get("status") == "online")
     node = (c.query.get("node") or [""])[0] or (names[0] if names else "")
-    out = {"nodes": names, "node": node, "storages": [], "isos": [], "bridges": [], "limits": CFG["limits"]}
+    out = {"nodes": names, "node": node, "storages": [], "isos": [], "bridges": [], "limits": CFG["limits"],
+           "ct_storages": [], "templates": []}
     if node:
         if not NODE_RE.match(node) or node not in names:
             raise ApiError(400, "Nœud invalide")
@@ -591,6 +593,12 @@ def h_meta(c):
                 continue
             if "images" in cont:
                 out["storages"].append(st["storage"])
+            if "rootdir" in cont:
+                out["ct_storages"].append(st["storage"])
+            if "vztmpl" in cont and IDENT_RE.match(st["storage"]):
+                for it in pve("GET", "/nodes/%s/storage/%s/content?content=vztmpl" % (node, st["storage"]), token=True) or []:
+                    if TPL_RE.match(it.get("volid", "")):
+                        out["templates"].append(it["volid"])
             if "iso" in cont and IDENT_RE.match(st["storage"]):
                 for it in pve("GET", "/nodes/%s/storage/%s/content?content=iso" % (node, st["storage"]), token=True) or []:
                     if ISO_RE.match(it.get("volid", "")):
@@ -638,6 +646,38 @@ def h_vm_create(c):
     return 200, {"ok": True, "vmid": vmid}
 
 
+def h_ct_create(c):
+    b, lim = c.body, CFG["limits"]
+    node, host = str(b.get("node", "")), str(b.get("hostname", ""))
+    tpl, storage, bridge = str(b.get("template", "")), str(b.get("storage", "")), str(b.get("bridge", ""))
+    try:
+        cores, mem, disk = int(b.get("cores")), int(b.get("memory")), int(b.get("disk"))
+    except (TypeError, ValueError):
+        raise ApiError(400, "Valeurs numériques invalides")
+    if not NODE_RE.match(node) or not VMNAME_RE.match(host):
+        raise ApiError(400, "Nœud ou nom invalide (lettres, chiffres, tirets)")
+    if not TPL_RE.match(tpl) or not IDENT_RE.match(storage) or not IDENT_RE.match(bridge):
+        raise ApiError(400, "Paramètres invalides")
+    if not (1 <= cores <= lim["cores"] and 128 <= mem <= lim["memory_mb"] and 1 <= disk <= lim["disk_gb"]):
+        raise ApiError(400, "Ressources hors limites (max %d vCPU, %d Mo, %d Go)" % (lim["cores"], lim["memory_mb"], lim["disk_gb"]))
+    password = b.get("password")
+    check_password(password)
+    for attempt in range(2):
+        vmid = int(pve("GET", "/cluster/nextid", token=True))
+        params = {"vmid": vmid, "hostname": host, "ostemplate": tpl, "rootfs": "%s:%d" % (storage, disk),
+                  "cores": cores, "memory": mem, "swap": 512, "password": password, "unprivileged": 1,
+                  "net0": "name=eth0,bridge=%s,ip=dhcp" % bridge, "tags": "panamehost"}
+        try:
+            pve("POST", "/nodes/%s/lxc" % node, params, token=True, timeout=60)
+            break
+        except ApiError as e:
+            if attempt == 0 and "already exists" in e.msg:
+                continue
+            raise
+    audit(c.sess["userid"], "ct_create", "lxc/%d" % vmid, c.ip, host)
+    return 200, {"ok": True, "vmid": vmid}
+
+
 # (méthode, chemin) -> (fonction, niveau d'accès)
 ROUTES = {
     ("POST", "/api/login"): (h_login, None),
@@ -657,6 +697,7 @@ ROUTES = {
     ("POST", "/api/vms/action"): (h_vm_action, "tech"),
     ("GET", "/api/meta"): (h_meta, "tech"),
     ("POST", "/api/vms/create"): (h_vm_create, "tech"),
+    ("POST", "/api/ct/create"): (h_ct_create, "tech"),
 }
 # NB : aucune route de suppression de VM, aucune route de changement de rôle.
 
