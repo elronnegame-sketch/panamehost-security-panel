@@ -207,7 +207,7 @@ async function viewTech() {
         h("div", { class: "card stat" }, h("b", {}, run), h("span", {}, "En marche")),
         h("div", { class: "card stat" }, h("b", {}, vms.length - run), h("span", {}, "Arrêtées"))),
       h("div", { class: "note" }, "Vous pouvez installer et gérer les VPS des clients. La suppression est réservée à l'administrateur."),
-      h("div", { class: "bar" }, h("h2", {}, "VPS clients"), h("button", { class: "btn pri", onclick: createVmModal }, "+ Nouvelle VM")),
+      h("div", { class: "bar" }, h("h2", {}, "VPS clients"), h("div", { class: "row-actions" }, h("button", { class: "btn pri", onclick: createVmModal }, "+ Nouvelle VM"), h("button", { class: "btn pri", onclick: createCtModal }, "+ Nouveau CT"))),
       h("div", { class: "card table-wrap" }, vms.length ? h("table", {},
         h("thead", {}, h("tr", {}, ["ID", "Nom", "Type", "Nœud", "Statut", "vCPU", "RAM", "Disque", "Uptime", ""].map((x) => h("th", {}, x)))),
         h("tbody", {}, vms.map((v) => h("tr", {},
@@ -254,6 +254,43 @@ async function createVmModal() {
     L("Nœud", f.node), L("Nom", f.name),
     h("div", { class: "grid2" }, L("vCPU", f.cores), L("RAM (Mo)", f.memory), L("Disque (Go)", f.disk), L("Stockage", f.storage), L("Réseau", f.bridge), L("Système", f.ostype)),
     L("ISO d'installation", f.iso), err,
+    h("div", { class: "actions" }, h("button", { type: "button", class: "btn", onclick: close }, "Annuler"), h("button", { class: "btn pri", type: "submit" }, "Créer"))));
+}
+
+async function createCtModal() {
+  let meta;
+  try { meta = await api("GET", "/api/meta"); } catch (x) { return toast(x.message, "bad"); }
+  const sel = (opts) => h("select", {}, opts.map((o) => h("option", { value: o }, o)));
+  const f = { node: sel(meta.nodes), hostname: h("input", { placeholder: "client-ct-01", required: true }),
+    template: sel(meta.templates), storage: sel(meta.ct_storages), bridge: sel(meta.bridges),
+    cores: h("input", { type: "number", min: 1, max: meta.limits.cores, value: 1 }),
+    memory: h("input", { type: "number", min: 128, max: meta.limits.memory_mb, step: 128, value: 1024 }),
+    disk: h("input", { type: "number", min: 1, max: meta.limits.disk_gb, value: 8 }),
+    password: h("input", { type: "text", autocomplete: "off", required: true }) };
+  f.password.value = genPassword();
+  f.node.value = meta.node;
+  f.node.onchange = async () => {
+    const m = await api("GET", "/api/meta?node=" + encodeURIComponent(f.node.value));
+    for (const [k, list] of [["template", m.templates], ["storage", m.ct_storages], ["bridge", m.bridges]]) {
+      f[k].replaceChildren(...list.map((o) => h("option", { value: o }, o)));
+    }
+  };
+  const err = h("div", { class: "err" });
+  const L = (t, el) => h("div", {}, h("label", {}, t), el);
+  modal("Nouveau conteneur (CT)", "Créé via le portail (non privilégié). Vous pourrez le gérer mais pas le supprimer.", (close) => h("form", { onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = "";
+    try {
+      const body = Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.value]));
+      const r = await api("POST", "/api/ct/create", body);
+      toast("CT " + r.vmid + " créé", "ok"); close(); setTimeout(viewTech, 1500);
+    } catch (x) { err.textContent = x.message; }
+  } },
+    L("Nœud", f.node), L("Nom d'hôte", f.hostname), L("Modèle (template)", f.template),
+    h("div", { class: "grid2" }, L("vCPU", f.cores), L("RAM (Mo)", f.memory), L("Disque (Go)", f.disk), L("Stockage", f.storage)),
+    L("Réseau", f.bridge),
+    h("label", {}, "Mot de passe root du CT"),
+    h("div", { class: "pw" }, f.password, h("button", { type: "button", class: "btn", onclick: () => { f.password.value = genPassword(); } }, "Générer")),
+    err,
     h("div", { class: "actions" }, h("button", { type: "button", class: "btn", onclick: close }, "Annuler"), h("button", { class: "btn pri", type: "submit" }, "Créer"))));
 }
 
