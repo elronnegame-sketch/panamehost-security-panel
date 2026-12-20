@@ -150,7 +150,7 @@ async function viewAdmin(tab) {
           h("td", {}, h("div", { class: "row-actions" },
             h("button", { class: "btn sm", onclick: async () => { try { await api("POST", "/api/admin/users/enable", { id: u.id, enabled: !u.enabled }); viewAdmin(); } catch (x) { toast(x.message, "bad"); } } }, u.enabled ? "Désactiver" : "Activer"),
             h("button", { class: "btn sm", onclick: () => passwordModal(u) }, "Mot de passe"),
-            h("button", { class: "btn sm bad", onclick: async () => { if (!confirm("Supprimer définitivement " + u.userid + " ?")) return; try { await api("POST", "/api/admin/users/delete", { id: u.id }); toast("Utilisateur supprimé", "ok"); viewAdmin(); } catch (x) { toast(x.message, "bad"); } } }, "Supprimer"))))))
+            h("button", { class: "btn sm bad", onclick: async () => { if (!confirm("Supprimer définitivement " + u.userid + " ?")) return; try { await api("POST", "/api/admin/users/delete", { id: u.id }); toast("Utilisateur supprimé", "ok"); viewAdmin(); } catch (x) { toast(x.message, "bad"); } } }, "Supprimer")))))))
         : h("div", { class: "empty" }, "Aucun technicien pour le moment.")));
   } catch (x) { toast(x.message, "bad"); }
 }
