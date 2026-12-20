@@ -32,6 +32,8 @@ const ICONS = {
   ban: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18M5.7 5.7l12.6 12.6",
   activity: "M22 12h-4l-3 9L9 3l-3 9H2",
   power: "M12 2v10M18.4 6.6a9 9 0 1 1-12.8 0",
+  bell: "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0",
+  send: "M22 2L11 13M22 2l-7 20-4-9-9-4z",
 };
 function icon(name) {
   const NS = "http://www.w3.org/2000/svg";
@@ -194,7 +196,7 @@ async function viewAdmin(tab) {
   tab = tab || "users";
   const go = (t) => () => viewAdmin(t);
   const nav = ["Gestion", ["users", "Utilisateurs", "users", go("users")], ["guests", "Machines", "server", go("guests")], ["pool", "Pool d'IP", "globe", go("pool")],
-    "Sécurité", ["xdp", "Pare-feu XDP", "zap", go("xdp")], ["ips", "Whitelist root", "shield", go("ips")], ["audit", "Journal", "list", go("audit")]];
+    "Sécurité", ["xdp", "Pare-feu XDP", "zap", go("xdp")], ["tg", "Alertes Telegram", "bell", go("tg")], ["ips", "Whitelist root", "shield", go("ips")], ["audit", "Journal", "list", go("audit")]];
   const content = h("div", { class: "content" }, h("div", { class: "empty" }, "Chargement…"));
   $app.replaceChildren(shell(nav, tab, content));
   const render = (...kids) => content.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
@@ -203,6 +205,7 @@ async function viewAdmin(tab) {
     if (tab === "guests") return render(...await adminGuests());
     if (tab === "pool") return render(...await adminPool());
     if (tab === "xdp") return render(...await adminXdp());
+    if (tab === "tg") return render(...await adminTelegram());
     if (tab === "ips") return render(...await adminWhitelist());
     if (tab === "audit") return render(...await adminAudit());
   } catch (x) { render(h("div", { class: "panel" }, h("div", { class: "empty" }, x.message))); toast(x.message, "bad"); }
@@ -394,6 +397,55 @@ async function adminXdp() {
     h("h2", { class: "section" }, "Compteurs"),
     h("p", { class: "section-sub" }, "Totaux depuis le chargement de XDPGuard."),
     table(["Compteur", "Paquets"], XDP_STATS.filter(([k]) => stats[k] != null).map(([k, t]) => [t, mono(nf(stats[k]))]), e.stats || "Aucun compteur."),
+  ];
+}
+
+async function adminTelegram() {
+  const t = await api("GET", "/api/admin/telegram");
+  const reload = () => viewAdmin("tg");
+  const save = async (body, ok) => { try { await api("POST", "/api/admin/telegram", body); toast(ok, "ok"); reload(); } catch (x) { toast(x.message, "bad"); } };
+  const token = h("input", { class: "mono", type: "password", autocomplete: "off", placeholder: t.configured ? "Token enregistré (" + t.token_hint + ") : laisser vide pour le garder" : "123456789:AAE…" });
+  const chat = h("input", { class: "mono", placeholder: "-1001234567890", value: t.chat_id || "" });
+  const threshold = h("input", { type: "number", min: 1, value: t.threshold });
+  const found = h("div", {});
+  const detect = async () => {
+    try {
+      const r = await api("POST", "/api/admin/telegram/detect", { token: token.value });
+      if (!r.chats.length) { found.replaceChildren(h("div", { class: "hint" }, "Aucune conversation trouvée : envoyez d'abord un message à votre bot (ou ajoutez-le au groupe), puis recommencez.")); return; }
+      found.replaceChildren(h("div", { class: "hint" }, "Choisissez la conversation qui recevra les alertes :"),
+        h("div", { class: "row-actions list-add" }, r.chats.map((c) => btn((c.name || c.id) + " · " + c.type, { cls: "btn-sm", onclick: () => { chat.value = c.id; toast("Chat ID rempli : " + c.id, "ok"); } }))));
+    } catch (x) { toast(x.message, "bad"); }
+  };
+  const m = t.monitor || {};
+  const status = !t.enabled ? ["Désactivée", "surveillance", "bell"]
+    : m.error ? ["Erreur", m.error, "info"]
+    : m.attack ? ["Attaque en cours", "depuis " + fmtDate(m.since) + " · " + nf(m.rate) + " p/s", "zap"]
+    : ["Calme", nf(m.rate || 0) + " paquets rejetés/s", "check"];
+  const form = h("form", { class: "panel", onsubmit: (ev) => {
+    ev.preventDefault();
+    const body = { chat_id: chat.value, threshold: threshold.value };
+    if (token.value) body.token = token.value;
+    save(body, "Réglages Telegram enregistrés");
+  } }, h("div", { class: "panel-body" },
+    h("div", { class: "grid2" }, L("Token du bot", token), L("Chat ID (personne, groupe ou canal)", h("div", { class: "inline" }, chat, btn("Détecter", { onclick: detect })))),
+    found,
+    h("div", { class: "grid3" }, L("Seuil d'alerte (paquets rejetés/s)", threshold)),
+    h("div", { class: "hint" }, "Une alerte part quand le débit de paquets rejetés par XDPGuard dépasse ce seuil, puis un message de fin après 60 s de calme. Vérification toutes les 10 s."),
+    h("div", { class: "form-end" }, h("div", { class: "row-actions" },
+      t.configured && t.source === "panel" ? btn("Supprimer le token", { cls: "btn-danger", onclick: () => { if (confirm("Supprimer le token du bot ?")) save({ remove_token: true, enabled: false }, "Token supprimé"); } }) : null,
+      btn("Envoyer un test", { icon: "send", onclick: async () => { try { await api("POST", "/api/admin/telegram/test", {}); toast("Message de test envoyé", "ok"); } catch (x) { toast(x.message, "bad"); } } }),
+      h("button", { class: "btn btn-primary", type: "submit" }, "Enregistrer")))));
+  return [
+    page("Alertes Telegram", "Recevez un message Telegram dès qu'une attaque DDoS est détectée par le pare-feu XDP, puis quand elle se termine."),
+    metrics([[status[0], status[1], status[2]], [t.configured ? "Configuré" : "Absent", t.source === "config" ? "token lu dans config.json" : t.configured ? "token " + t.token_hint : "aucun token", "send"],
+      [nf(t.threshold), "seuil (p/s rejetés)", "activity"]]),
+    setting("Alertes DDoS par Telegram", "Envoie un message au début et à la fin de chaque attaque, avec le débit, les principaux motifs de blocage et le mode du pare-feu.",
+      t.enabled, () => save({ enabled: !t.enabled }, t.enabled ? "Alertes désactivées" : "Alertes activées"), "bell"),
+    form,
+    callout([h("b", {}, "Mise en place : "), "1. Créez un bot avec @BotFather sur Telegram et copiez son token. ",
+      "2. Envoyez un message à votre bot (ou ajoutez-le à votre groupe). 3. Collez le token, cliquez sur Détecter, puis Enregistrer. ",
+      "Le token est vérifié auprès de Telegram, stocké uniquement sur ce serveur et jamais réaffiché en entier. ",
+      "Il peut aussi être mis dans /etc/panamehost/config.json (clés telegram_token et telegram_chat_id)."]),
   ];
 }
 
