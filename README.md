@@ -1,37 +1,69 @@
 # Panneau de sécurité PanameHost
 
-Portail web (port **8009**, HTTPS) à installer directement sur l'hôte Proxmox VE pour créer des techniciens « Modérateur ».
+Portail web sécurisé (HTTPS, port **8009**) à installer directement sur l'hôte **Proxmox VE** pour créer des techniciens avec un rôle « Modérateur » : ils gèrent et installent les VPS des clients, mais ne peuvent ni supprimer de VM, ni accéder au PVE en root, ni ouvrir de shell.
 
-## Installation rapide (root sur le PVE)
+## Installation automatique (1 commande)
+
+Connecté en **root** sur le PVE (SSH ou console) :
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/install.sh | PANAMEHOST_REPO=OWNER/REPO bash
+curl -fsSL https://raw.githubusercontent.com/elronnegame-sketch/panamehost-security-panel/main/install.sh | bash
 ```
 
-Puis ouvrir `https://IP_DU_PVE:8009` et se connecter avec **root@pam** (onglet Administrateur).
+Le script fait tout seul : utilisateur système dédié, certificat HTTPS, rôles et compte de service Proxmox, service systemd, durcissement du système. À la fin il affiche l'adresse :
 
-## Fonctionnement
+```
+https://IP_DU_PVE:8009
+```
 
-- **Admin** : se connecte avec les identifiants root Proxmox (vérifiés par l'API Proxmox, jamais stockés). Crée / désactive / supprime des techniciens, change leur mot de passe, consulte le journal.
-- **Techniciens** : comptes du realm `@pve` uniquement. Aucun compte Linux : pas de shell, pas de `su`, pas de `rm -rf`.
-- **Rôle unique et verrouillé** `PanameModerateur` : voir, démarrer/arrêter/redémarrer, console, snapshots, reconfigurer. Pas de `VM.Allocate` (suppression impossible), pas de `Sys.Modify`, `Permissions.Modify`, `User.Modify`. Aucune route de changement de rôle n'existe ; il est ré-imposé à chaque connexion admin.
-- **Création de VM** : Proxmox lie création et suppression au même droit (`VM.Allocate`). Le portail crée donc les VM via un compte de service interne ; les techniciens n'ont jamais ce droit. Il n'existe aucune route de suppression de VM.
-- **Base SQLite** (`/var/lib/panamehost`) : registre des techniciens + journal d'audit, synchronisés avec Proxmox.
+Connexion administrateur : onglet **Administrateur**, mot de passe root Proxmox (`root@pam`).
 
-## Whitelist d'IP (compte root uniquement)
+Options :
 
-Onglet **Whitelist IP** : interrupteur activer/désactiver. Désactivée par défaut ; on peut ajouter des IP (ou réseaux CIDR) à tout moment, même désactivée. Activée, seules ces IP peuvent ouvrir le panneau avec root ; elle refuse de s'activer si votre IP n'y figure pas. Les sessions sont liées à l'IP. Les sous-comptes ne sont pas concernés.
-Secours si vous êtes bloqué : `panamehost-reset-whitelist` (en root sur le PVE).
+```bash
+# sans durcissement du système (shell / su / sudo / ssh)
+curl -fsSL https://raw.githubusercontent.com/elronnegame-sketch/panamehost-security-panel/main/install.sh | bash -s -- --no-harden
 
-## Durcissement (par défaut, `--no-harden` pour l'ignorer)
+# autre port
+curl -fsSL https://raw.githubusercontent.com/elronnegame-sketch/panamehost-security-panel/main/install.sh | bash -s -- --port 9000
+```
 
-- comptes Linux non-root (uid ≥ 1000) : shell → `nologin` (liste dans `/etc/panamehost/shells-backup.txt`)
-- `su` et `sudo` réservés à root (groupe `suroot` vide + `pam_wheel`)
-- SSH : `AllowUsers root`, pas de forwarding, 3 essais max (validé par `sshd -t`)
-- service systemd isolé, utilisateur dédié sans shell, cookies `HttpOnly/Secure/SameSite=Strict`, CSRF, verrouillage après 5 échecs, mots de passe 12+ caractères
+## Commandes utiles (en root sur le PVE)
+
+| Action | Commande |
+|---|---|
+| Statut du portail | `systemctl status panamehost` |
+| Logs en direct | `journalctl -u panamehost -f` |
+| Redémarrer | `systemctl restart panamehost` |
+| Mise à jour | relancer la commande d'installation (données conservées) |
+| Whitelist IP bloquée | `panamehost-reset-whitelist` |
+| Désinstaller | `bash <(curl -fsSL https://raw.githubusercontent.com/elronnegame-sketch/panamehost-security-panel/main/uninstall.sh)` |
+| Désinstaller + tout purger | même commande avec `--purge` à la fin |
+
+Si le pare-feu Proxmox est actif, autorisez le port TCP 8009 (Datacenter > Firewall).
+
+## Fonctionnalités
+
+**Administrateur (root)**
+- Connexion avec les identifiants root Proxmox, vérifiés par l'API Proxmox, jamais stockés.
+- Création de techniciens avec mot de passe de votre choix (ou généré), activation / désactivation, changement de mot de passe, suppression.
+- Whitelist d'IP pour le compte root : interrupteur activer/désactiver, ajout d'IP possible même désactivée, refuse de s'activer si votre IP n'y figure pas.
+- Journal d'audit de toutes les actions.
+
+**Techniciens (rôle unique « Modérateur »)**
+- Voir les VPS, démarrer, arrêter, redémarrer, console, créer de nouvelles VM.
+- Impossible : supprimer une VM, changer un rôle, toucher à l'hôte, aux utilisateurs ou aux permissions.
+
+## Sécurité
+
+- Les techniciens sont des comptes du realm `@pve` : **aucun compte Linux**, donc pas de shell, pas de `su`, pas de `rm -rf`.
+- Rôle **fixe** `PanameModerateur`, sans `VM.Allocate` (pas de suppression), sans `Sys.Modify`, `Permissions.Modify`, `User.Modify`. Aucune route de changement de rôle ; il est ré-imposé à chaque connexion admin.
+- Proxmox lie création et suppression de VM au même droit : le portail crée donc les VM via un compte de service interne. Il n'existe aucune route de suppression de VM.
+- Durcissement du système (par défaut) : comptes Linux non-root → `nologin` (sauvegarde dans `/etc/panamehost/shells-backup.txt`), `su` et `sudo` réservés à root, SSH limité à root sans forwarding avec 3 essais max.
+- Service systemd isolé sous utilisateur dédié, cookies `HttpOnly` / `Secure` / `SameSite=Strict`, protection CSRF, sessions liées à l'IP, verrouillage 5 minutes après 5 échecs, mots de passe de 12 caractères minimum, TLS 1.2+.
+- Base SQLite : registre des techniciens, journal d'audit, réglages.
 
 ## Limites
 
-2FA non prise en charge à la connexion. Un technicien peut ouvrir l'interface PVE (8006) avec son rôle limité ; filtrez ce port par pare-feu si besoin.
-
-Désinstallation : `bash uninstall.sh [--purge]`
+- Le 2FA n'est pas pris en charge à la connexion du portail.
+- Un technicien peut ouvrir l'interface Proxmox (port 8006) avec son rôle limité ; filtrez ce port par pare-feu si besoin.

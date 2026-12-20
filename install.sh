@@ -2,13 +2,13 @@
 # Installation du Panneau de sécurité PanameHost sur un hôte Proxmox VE.
 #
 # Commande rapide (en root sur le PVE) :
-#   curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/elronnegame-sketch/panamehost-security-panel/main/install.sh | bash
 #
 # Options : --no-harden   ne pas durcir le shell/su/sudo/ssh
 #           --port N      port d'écoute (défaut 8009)
 set -euo pipefail
 
-REPO="${PANAMEHOST_REPO:-OWNER/REPO}"     # remplacé/exporté pour le one-liner
+REPO="${PANAMEHOST_REPO:-elronnegame-sketch/panamehost-security-panel}"
 BRANCH="${PANAMEHOST_BRANCH:-main}"
 PORT=8009
 HARDEN=1
@@ -32,7 +32,6 @@ SVC_USER=panamehost-svc@pve; SVC_ROLE=PanameService; TOKEN_NAME=portal
 # --- 1. Récupération des sources (checkout local ou téléchargement GitHub)
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
 if [ ! -f "$SRC/server.py" ]; then
-  [ "$REPO" != "OWNER/REPO" ] || { echo "Définissez PANAMEHOST_REPO=owner/repo" >&2; exit 1; }
   TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
   echo ">> Téléchargement de $REPO@$BRANCH"
   curl -fsSL "https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH" | tar -xz -C "$TMP" --strip-components=1
