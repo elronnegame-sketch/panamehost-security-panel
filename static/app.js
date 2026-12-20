@@ -1,7 +1,8 @@
 "use strict";
-const state = { me: null, csrf: "" };
+const state = { me: null, csrf: "", poolRefresh: false };
 const $app = document.getElementById("app");
 
+/* ------------------------------------------------------------ helpers */
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -10,11 +11,31 @@ function h(tag, attrs, ...kids) {
     else if (v === true) e.setAttribute(k, "");
     else if (v !== false && v != null) e.setAttribute(k, v);
   }
-  for (const k of kids.flat()) if (k != null) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+  for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(String(k)));
   return e;
 }
+const ICONS = {
+  users: "M16 19v-1a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v1M9.5 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6M21 19v-1a4 4 0 0 0-3-3.9M15.5 4.1a3 3 0 0 1 0 5.8",
+  server: "M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01",
+  globe: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18M3 12h18M12 3c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9M12 3C9.5 5.5 8.5 8.5 8.5 12s1 6.5 3.5 9",
+  shield: "M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z",
+  list: "M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01",
+  lock: "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4",
+  unlock: "M6 11h12v10H6zM8 11V7a4 4 0 0 1 7.6-1.7",
+  refresh: "M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5",
+  plus: "M12 5v14M5 12h14",
+  logout: "M9 21H5V3h4M16 17l5-5-5-5M21 12H9",
+  term: "M4 17l6-5-6-5M12 19h8",
+};
+function icon(name) {
+  const NS = "http://www.w3.org/2000/svg";
+  const s = document.createElementNS(NS, "svg");
+  s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", "ic"); s.setAttribute("aria-hidden", "true");
+  const p = document.createElementNS(NS, "path"); p.setAttribute("d", ICONS[name]); s.append(p);
+  return s;
+}
 function toast(msg, kind) {
-  const t = h("div", { class: "t " + (kind || "") }, msg);
+  const t = h("div", { class: "t " + (kind || ""), role: "status" }, msg);
   document.getElementById("toast").append(t);
   setTimeout(() => t.remove(), 4500);
 }
@@ -29,306 +50,408 @@ async function api(method, url, body) {
   if (!r.ok) throw new Error(j.error || "Erreur " + r.status);
   return j;
 }
-const fmtDate = (t) => t ? new Date(t * 1000).toLocaleString("fr-FR") : "—";
-const gb = (b) => b ? (b / 1073741824).toFixed(b >= 10737418240 ? 0 : 1) + " Go" : "—";
-const dur = (s) => { if (!s) return "—"; const d = Math.floor(s / 86400), hh = Math.floor(s % 86400 / 3600); return d ? d + " j " + hh + " h" : hh + " h " + Math.floor(s % 3600 / 60) + " min"; };
+const fmtDate = (t) => t ? new Date(t * 1000).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" }) : null;
+const gb = (b) => b ? (b / 1073741824).toFixed(b >= 10737418240 ? 0 : 1) + " Go" : null;
+const dur = (s) => { if (!s) return null; const d = Math.floor(s / 86400), hh = Math.floor(s % 86400 / 3600); return d ? d + " j " + hh + " h" : hh + " h " + Math.floor(s % 3600 / 60) + " min"; };
+const val = (v) => (v === null || v === undefined || v === "") ? h("span", { class: "dash" }, "—") : v;
+const mono = (v) => h("span", { class: "mono" }, v);
+const status = (kind, text) => h("span", { class: "status " + kind }, text);
+const kindLabel = (t) => t === "qemu" ? "VM" : "CT";
 
 function genPassword() {
   const a = "abcdefghjkmnpqrstuvwxyz", A = "ABCDEFGHJKMNPQRSTUVWXYZ", n = "23456789", s = "!#$%*+-=?@";
   const pick = (set) => set[crypto.getRandomValues(new Uint32Array(1))[0] % set.length];
-  let p = [pick(a), pick(A), pick(n), pick(s)];
+  const p = [pick(a), pick(A), pick(n), pick(s)];
   const all = a + A + n + s;
   while (p.length < 16) p.push(pick(all));
   for (let i = p.length - 1; i > 0; i--) { const j = crypto.getRandomValues(new Uint32Array(1))[0] % (i + 1); [p[i], p[j]] = [p[j], p[i]]; }
   return p.join("");
 }
 
-function modal(title, sub, content, onClose) {
-  const close = () => { m.remove(); onClose && onClose(); };
-  const m = h("div", { class: "modal", onclick: (e) => { if (e.target === m) close(); } },
-    h("div", { class: "card" }, h("h3", {}, title), h("p", { class: "note" }, sub), content(close)));
+/* ------------------------------------------------- building blocks */
+function page(title, sub, actions) {
+  return h("div", { class: "page" }, h("div", {}, h("h1", {}, title), sub ? h("p", {}, sub) : null),
+    actions && actions.length ? h("div", { class: "page-actions" }, actions) : null);
+}
+function metrics(items) {
+  return h("div", { class: "metrics" }, items.map(([v, l]) => h("div", { class: "metric" }, h("span", { class: "metric-v" }, v), h("span", { class: "metric-l" }, l))));
+}
+function table(headers, rows, emptyText) {
+  if (!rows.length) return h("div", { class: "panel" }, h("div", { class: "empty" }, emptyText));
+  const last = headers.length - 1;
+  return h("div", { class: "panel table-wrap" }, h("table", {},
+    h("thead", {}, h("tr", {}, headers.map((x, i) => h("th", { class: i === last && x === "" ? "ta-r" : null }, x)))),
+    h("tbody", {}, rows.map((cells) => h("tr", {}, cells.map((c, i) => h("td", { class: i === last && headers[last] === "" ? "ta-r" : null }, val(c))))))));
+}
+function setting(title, desc, on, onToggle) {
+  const sw = h("button", { class: "switch", role: "switch", "aria-checked": on ? "true" : "false", "aria-label": title, onclick: onToggle });
+  return h("div", { class: "setting" }, h("div", {}, h("div", { class: "setting-t" }, title), h("div", { class: "setting-d" }, desc)), sw);
+}
+function btn(label, opts) {
+  opts = opts || {};
+  return h(opts.href ? "a" : "button", { class: "btn " + (opts.cls || ""), onclick: opts.onclick, type: opts.type || (opts.href ? null : "button"),
+    href: opts.href || null, target: opts.href ? "_blank" : null, rel: opts.href ? "noopener" : null, disabled: opts.disabled || false },
+  opts.icon ? icon(opts.icon) : null, label);
+}
+const L = (t, el) => h("div", {}, h("label", {}, t), el);
+
+function modal(title, sub, build) {
+  const close = () => m.remove();
+  const err = h("div", { class: "err" });
+  const { body, submitLabel, onsubmit } = build(close, err);
+  const submit = h("button", { class: "btn btn-primary", type: "submit" }, submitLabel);
+  const form = h("form", { onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = ""; submit.disabled = true;
+    try { await onsubmit(); } catch (x) { err.textContent = x.message; } finally { submit.disabled = false; }
+  } },
+  h("div", { class: "dialog-head" }, h("h3", {}, title), sub ? h("p", {}, sub) : null),
+  h("div", { class: "dialog-body" }, body, err),
+  h("div", { class: "dialog-foot" }, btn("Annuler", { onclick: close }), submit));
+  const m = h("div", { class: "modal", onclick: (e) => { if (e.target === m) close(); } }, h("div", { class: "dialog", role: "dialog", "aria-modal": "true" }, form));
   document.body.append(m);
-  return close;
+  const first = form.querySelector("input:not([disabled]),select,textarea");
+  if (first) first.focus();
 }
 
-/* ------------------------------------------------------------- login */
+/* -------------------------------------------------------------- shell */
+async function logout() {
+  try { await api("POST", "/api/logout", {}); } catch (_) {}
+  state.me = null; state.csrf = ""; boot();
+}
+function shell(nav, active, content) {
+  return h("div", { class: "app" },
+    h("aside", { class: "sidebar" },
+      h("div", { class: "brand" }, h("span", { class: "brand-mark" }, "PH"),
+        h("div", {}, h("div", { class: "brand-name" }, "PanameHost"), h("div", { class: "brand-sub" }, "Panneau de sécurité"))),
+      h("nav", { class: "nav" }, nav.map((it) => typeof it === "string"
+        ? h("div", { class: "nav-label" }, it)
+        : h("button", { class: "nav-item" + (it[0] === active ? " active" : ""), "aria-current": it[0] === active ? "page" : null, onclick: it[3] }, icon(it[2]), h("span", {}, it[1])))),
+      h("div", { class: "me" },
+        h("div", { class: "me-id mono" }, state.me.userid),
+        h("div", { class: "me-role" }, state.me.role === "admin" ? "Administrateur" : state.me.role_label),
+        btn("Déconnexion", { cls: "btn-ghost btn-sm", icon: "logout", onclick: logout }))),
+    h("main", { class: "main" }, content));
+}
+
+/* -------------------------------------------------------------- login */
 function viewLogin() {
   let mode = "tech";
   const err = h("div", { class: "err" });
   const user = h("input", { id: "u", autocomplete: "username", placeholder: "prenom.nom", required: true });
   const pass = h("input", { id: "p", type: "password", autocomplete: "current-password", required: true });
   const uLabel = h("label", { for: "u" }, "Identifiant");
-  const tabTech = h("button", { type: "button", class: "on" }, "Technicien");
-  const tabAdmin = h("button", { type: "button" }, "Administrateur");
-  const btn = h("button", { class: "btn pri full", type: "submit" }, "Se connecter");
-  function setMode(m) {
+  const tTech = h("button", { type: "button", class: "on" }, "Modérateur");
+  const tAdmin = h("button", { type: "button" }, "Administrateur");
+  const submit = h("button", { class: "btn btn-primary btn-block", type: "submit" }, "Se connecter");
+  const setMode = (m) => {
     mode = m;
-    tabTech.className = m === "tech" ? "on" : ""; tabAdmin.className = m === "admin" ? "on" : "";
+    tTech.className = m === "tech" ? "on" : ""; tAdmin.className = m === "admin" ? "on" : "";
     user.value = m === "admin" ? "root" : ""; user.disabled = m === "admin";
     uLabel.textContent = m === "admin" ? "Compte Proxmox" : "Identifiant";
     err.textContent = "";
-  }
-  tabTech.onclick = () => setMode("tech"); tabAdmin.onclick = () => setMode("admin");
+    (m === "admin" ? pass : user).focus();
+  };
+  tTech.onclick = () => setMode("tech"); tAdmin.onclick = () => setMode("admin");
   const form = h("form", { onsubmit: async (e) => {
-    e.preventDefault(); btn.disabled = true; err.textContent = "";
-    try {
-      await api("POST", "/api/login", { mode, username: user.value, password: pass.value });
-      pass.value = ""; boot();
-    } catch (x) { err.textContent = x.message; btn.disabled = false; }
-  } }, h("div", { class: "tabs" }, tabTech, tabAdmin), uLabel, user, h("label", { for: "p" }, "Mot de passe"), pass, err, btn);
-  $app.replaceChildren(h("div", { class: "login" }, h("div", { class: "card" },
-    h("div", { class: "brand" }, h("div", { class: "logo" }, "P"), h("div", {}, "PanameHost", h("small", {}, "Panneau de sécurité"))),
-    h("h1", {}, "Connexion"), h("p", {}, "Accès réservé au personnel autorisé. Toutes les actions sont journalisées."), form)));
+    e.preventDefault(); submit.disabled = true; err.textContent = "";
+    try { await api("POST", "/api/login", { mode, username: user.value, password: pass.value }); pass.value = ""; boot(); }
+    catch (x) { err.textContent = x.message; submit.disabled = false; }
+  } }, h("div", { class: "seg" }, tTech, tAdmin), uLabel, user, h("label", { for: "p" }, "Mot de passe"), pass, err, submit);
+  $app.replaceChildren(h("div", { class: "login" },
+    h("div", { class: "login-box" },
+      h("div", { class: "brand" }, h("span", { class: "brand-mark" }, "PH"),
+        h("div", {}, h("div", { class: "brand-name" }, "PanameHost"), h("div", { class: "brand-sub" }, "Panneau de sécurité"))),
+      h("h1", {}, "Connexion"),
+      h("p", {}, "Accès réservé au personnel autorisé. Toutes les actions sont journalisées."),
+      form),
+    h("div", { class: "login-foot mono" }, location.host)));
+  user.focus();
 }
 
-function shell(content, extraNav) {
-  return h("div", { class: "wrap" },
-    h("div", { class: "top" },
-      h("div", { class: "brand" }, h("div", { class: "logo" }, "P"), h("div", {}, "Panneau de sécurité", h("small", {}, "PanameHost"))),
-      h("div", { class: "who" }, extraNav, h("span", {}, state.me.userid), h("span", { class: "badge" }, state.me.role === "admin" ? "Administrateur" : state.me.role_label),
-        h("button", { class: "btn sm", onclick: async () => { await api("POST", "/api/logout", {}); state.me = null; state.csrf = ""; boot(); } }, "Déconnexion"))),
-    content);
-}
-
-/* ------------------------------------------------------------- admin */
+/* -------------------------------------------------------------- admin */
 async function viewAdmin(tab) {
   tab = tab || "users";
-  const nav = h("div", { class: "nav" },
-    h("button", { class: "btn sm" + (tab === "users" ? " pri" : ""), onclick: () => viewAdmin("users") }, "Utilisateurs"),
-    h("button", { class: "btn sm" + (tab === "guests" ? " pri" : ""), onclick: () => viewAdmin("guests") }, "VM / CT"),
-    h("button", { class: "btn sm" + (tab === "ips" ? " pri" : ""), onclick: () => viewAdmin("ips") }, "Whitelist IP"),
-    h("button", { class: "btn sm" + (tab === "audit" ? " pri" : ""), onclick: () => viewAdmin("audit") }, "Journal"));
-  const body = h("div", {});
-  $app.replaceChildren(shell(body, nav));
+  const go = (t) => () => viewAdmin(t);
+  const nav = ["Gestion", ["users", "Utilisateurs", "users", go("users")], ["guests", "Machines", "server", go("guests")], ["pool", "Pool d'IP", "globe", go("pool")],
+    "Sécurité", ["ips", "Whitelist root", "shield", go("ips")], ["audit", "Journal", "list", go("audit")]];
+  const content = h("div", { class: "content" }, h("div", { class: "empty" }, "Chargement…"));
+  $app.replaceChildren(shell(nav, tab, content));
+  const render = (...kids) => content.replaceChildren(...kids);
   try {
-    if (tab === "guests") {
-      const { guests } = await api("GET", "/api/admin/guests");
-      const nLocked = guests.filter((g) => g.locked).length;
-      const toggle = async (g) => {
-        try { await api("POST", "/api/admin/guests/lock", { vmid: g.vmid, locked: !g.locked }); toast((g.locked ? "Déverrouillée : " : "Verrouillée : ") + (g.name || g.vmid), "ok"); viewAdmin("guests"); }
-        catch (x) { toast(x.message, "bad"); }
-      };
-      body.append(
-        h("div", { class: "stats" },
-          h("div", { class: "card stat" }, h("b", {}, guests.length), h("span", {}, "VM / CT")),
-          h("div", { class: "card stat" }, h("b", {}, nLocked), h("span", {}, "Verrouillées")),
-          h("div", { class: "card stat" }, h("b", {}, guests.length - nLocked), h("span", {}, "Libres"))),
-        h("div", { class: "note" }, "Une VM ou un CT verrouillé ne peut plus être supprimé par les modérateurs. Ils peuvent toujours le démarrer, l'arrêter, s'y connecter et le configurer. La protection Proxmox est aussi activée : pour le supprimer vous-même, déverrouillez-le d'abord."),
-        h("div", { class: "bar" }, h("h2", {}, "Verrou des VM / CT"),
-          h("button", { class: "btn pri", onclick: async () => {
-            if (!confirm("Verrouiller toutes les VM et CT ?")) return;
-            try { const r = await api("POST", "/api/admin/guests/lock_all", {}); toast(r.count + " verrouillée(s)", "ok"); viewAdmin("guests"); }
-            catch (x) { toast(x.message, "bad"); viewAdmin("guests"); } } }, "🔒 Tout verrouiller")),
-        h("div", { class: "card table-wrap" }, guests.length ? h("table", {}, h("thead", {}, h("tr", {}, ["ID", "Nom", "Type", "Nœud", "Statut", "Verrou", ""].map((x) => h("th", {}, x)))),
-          h("tbody", {}, guests.map((g) => h("tr", {}, h("td", {}, g.vmid), h("td", {}, g.name || "—"), h("td", {}, g.type === "qemu" ? "VM" : "CT"), h("td", {}, g.node),
-            h("td", {}, h("span", { class: "badge " + (g.status === "running" ? "ok" : "off") }, g.status === "running" ? "En marche" : "Arrêtée")),
-            h("td", {}, h("span", { class: "badge " + (g.locked ? "ok" : "wait") }, g.locked ? "🔒 Verrouillée" : "Libre")),
-            h("td", {}, h("button", { class: "btn sm " + (g.locked ? "bad" : "pri"), onclick: () => toggle(g) }, g.locked ? "Déverrouiller" : "Verrouiller"))))))
-          : h("div", { class: "empty" }, "Aucune VM ni CT.")));
-      return;
-    }
-    if (tab === "ips") {
-      const w = await api("GET", "/api/admin/whitelist");
-      const ip = h("input", { placeholder: "203.0.113.5 ou 10.0.0.0/24", value: w.your_ip });
-      const label = h("input", { placeholder: "Libellé (ex. Bureau)" });
-      const add = async (e) => {
-        e.preventDefault();
-        try { await api("POST", "/api/admin/whitelist/add", { ip: ip.value, label: label.value }); toast("IP ajoutée", "ok"); viewAdmin("ips"); }
-        catch (x) { toast(x.message, "bad"); }
-      };
-      body.append(
-        h("div", { class: "bar" }, h("h2", {}, "Whitelist IP du compte root"),
-          h("button", { class: "btn " + (w.enabled ? "bad" : "pri"), onclick: async () => {
-            try { await api("POST", "/api/admin/whitelist/toggle", { enabled: !w.enabled }); toast(w.enabled ? "Whitelist désactivée" : "Whitelist activée", "ok"); viewAdmin("ips"); }
-            catch (x) { toast(x.message, "bad"); } } }, w.enabled ? "Désactiver" : "Activer")),
-        h("div", { class: "note" }, "Statut : ", h("span", { class: "badge " + (w.enabled ? "ok" : "wait") }, w.enabled ? "Activée" : "Désactivée"),
-          " — Quand elle est activée, seules ces IP peuvent ouvrir le panneau avec le compte root. Vous pouvez ajouter des IP même désactivée. Votre IP actuelle : " + w.your_ip),
-        h("div", { class: "card" }, h("form", { class: "grid2", onsubmit: add }, h("div", {}, h("label", {}, "Adresse IP / réseau"), ip), h("div", {}, h("label", {}, "Libellé"), label),
-          h("div", {}, h("button", { class: "btn pri", type: "submit" }, "Ajouter")))),
-        h("div", { class: "bar" }, h("h2", {}, "IP autorisées")),
-        h("div", { class: "card table-wrap" }, w.ips.length ? h("table", {}, h("thead", {}, h("tr", {}, ["IP / réseau", "Libellé", "Ajoutée", ""].map((x) => h("th", {}, x)))),
-          h("tbody", {}, w.ips.map((r) => h("tr", {}, h("td", {}, r.cidr), h("td", {}, r.label || "—"), h("td", {}, fmtDate(r.created_at)),
-            h("td", {}, h("button", { class: "btn sm bad", onclick: async () => { try { await api("POST", "/api/admin/whitelist/delete", { id: r.id }); viewAdmin("ips"); } catch (x) { toast(x.message, "bad"); } } }, "Retirer"))))))
-          : h("div", { class: "empty" }, "Aucune IP enregistrée.")));
-      return;
-    }
-    if (tab === "audit") {
-      const { audit } = await api("GET", "/api/admin/audit");
-      body.append(h("div", { class: "bar" }, h("h2", {}, "Journal d'audit")),
-        h("div", { class: "card table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Date", "Acteur", "Action", "Cible", "IP", "Détail"].map((x) => h("th", {}, x)))),
-          h("tbody", {}, audit.map((a) => h("tr", {}, h("td", {}, fmtDate(a.ts)), h("td", {}, a.actor), h("td", {}, a.action), h("td", {}, a.target), h("td", {}, a.ip), h("td", {}, a.detail)))))));
-      return;
-    }
-    const { users, role_label } = await api("GET", "/api/admin/users");
-    const act = users.filter((u) => u.enabled).length;
-    const st = await api("GET", "/api/admin/settings");
-    body.append(
-      h("div", { class: "note" },
-        h("b", {}, "Création de VM / CT dans Proxmox (boutons natifs) : "),
-        h("span", { class: "badge " + (st.native_create ? "ok" : "wait") }, st.native_create ? "Activée" : "Désactivée"),
-        " — Activée, les modérateurs peuvent créer eux-mêmes des VM et CT depuis l'interface Proxmox (toujours sans shell sur le PVE). Attention : Proxmox lie création et suppression au même droit, ils pourront donc aussi supprimer. Désactivée, ils créent via ce portail et ne peuvent rien supprimer. ",
-        h("button", { class: "btn sm " + (st.native_create ? "bad" : "pri"), onclick: async () => {
-          if (!st.native_create && !confirm("Activer la création native ? Les modérateurs pourront aussi supprimer des VM et CT dans Proxmox.")) return;
-          try { await api("POST", "/api/admin/settings/native_create", { enabled: !st.native_create }); toast(st.native_create ? "Création native désactivée" : "Création native activée", "ok"); viewAdmin(); }
-          catch (x) { toast(x.message, "bad"); } } }, st.native_create ? "Désactiver" : "Activer")),
-      h("div", { class: "stats" },
-        h("div", { class: "card stat" }, h("b", {}, users.length), h("span", {}, "Techniciens")),
-        h("div", { class: "card stat" }, h("b", {}, act), h("span", {}, "Comptes actifs")),
-        h("div", { class: "card stat" }, h("b", {}, role_label), h("span", {}, "Rôle unique (verrouillé)"))),
-      h("div", { class: "bar" }, h("h2", {}, "Techniciens"), h("button", { class: "btn pri", onclick: () => createUserModal() }, "+ Créer un utilisateur")),
-      h("div", { class: "card table-wrap" }, users.length ? h("table", {},
-        h("thead", {}, h("tr", {}, ["Utilisateur", "Nom", "E-mail", "Rôle", "Statut", "Dernière connexion", ""].map((x) => h("th", {}, x)))),
-        h("tbody", {}, users.map((u) => h("tr", {},
-          h("td", {}, u.userid), h("td", {}, u.fullname), h("td", {}, u.email || "—"),
-          h("td", {}, h("span", { class: "badge" }, role_label)),
-          h("td", {}, h("span", { class: "badge " + (u.enabled ? "ok" : "off") }, u.enabled ? "Actif" : "Désactivé")),
-          h("td", {}, fmtDate(u.last_login)),
-          h("td", {}, h("div", { class: "row-actions" },
-            h("button", { class: "btn sm", onclick: async () => { try { await api("POST", "/api/admin/users/enable", { id: u.id, enabled: !u.enabled }); viewAdmin(); } catch (x) { toast(x.message, "bad"); } } }, u.enabled ? "Désactiver" : "Activer"),
-            h("button", { class: "btn sm", onclick: () => passwordModal(u) }, "Mot de passe"),
-            h("button", { class: "btn sm bad", onclick: async () => { if (!confirm("Supprimer définitivement " + u.userid + " ?")) return; try { await api("POST", "/api/admin/users/delete", { id: u.id }); toast("Utilisateur supprimé", "ok"); viewAdmin(); } catch (x) { toast(x.message, "bad"); } } }, "Supprimer")))))))
-        : h("div", { class: "empty" }, "Aucun technicien pour le moment.")));
-  } catch (x) { toast(x.message, "bad"); }
+    if (tab === "users") return render(...await adminUsers());
+    if (tab === "guests") return render(...await adminGuests());
+    if (tab === "pool") return render(...await adminPool());
+    if (tab === "ips") return render(...await adminWhitelist());
+    if (tab === "audit") return render(...await adminAudit());
+  } catch (x) { render(h("div", { class: "panel" }, h("div", { class: "empty" }, x.message))); toast(x.message, "bad"); }
 }
 
+async function adminUsers() {
+  const [{ users, role_label }, st] = await Promise.all([api("GET", "/api/admin/users"), api("GET", "/api/admin/settings")]);
+  const act = users.filter((u) => u.enabled).length;
+  const run = (fn, ok) => async () => { try { await fn(); if (ok) toast(ok, "ok"); viewAdmin("users"); } catch (x) { if (x.message !== "Annulé") toast(x.message, "bad"); } };
+  return [
+    page("Utilisateurs", "Comptes modérateurs créés dans Proxmox (realm pve). Aucun accès au shell ni au compte root.",
+      [btn("Nouvel utilisateur", { cls: "btn-primary", icon: "plus", onclick: createUserModal })]),
+    metrics([[users.length, "comptes"], [act, "actifs"], [users.length - act, "désactivés"]]),
+    setting("Création de VM et CT dans Proxmox",
+      "Active les boutons Create VM et Create CT de l'interface Proxmox pour les modérateurs. Proxmox lie la création et la suppression au même droit : une fois activé, ils peuvent aussi supprimer les machines qui ne sont pas verrouillées.",
+      st.native_create, run(async () => {
+        if (!st.native_create && !confirm("Activer la création dans Proxmox ? Les modérateurs pourront aussi supprimer les machines non verrouillées.")) throw new Error("Annulé");
+        await api("POST", "/api/admin/settings/native_create", { enabled: !st.native_create });
+      }, st.native_create ? "Création dans Proxmox désactivée" : "Création dans Proxmox activée")),
+    table(["Utilisateur", "Nom", "E-mail", "Rôle", "Statut", "Dernière connexion", ""], users.map((u) => [
+      mono(u.userid), u.fullname, u.email, role_label,
+      status(u.enabled ? "on" : "", u.enabled ? "Actif" : "Désactivé"), fmtDate(u.last_login),
+      h("div", { class: "row-actions" },
+        btn(u.enabled ? "Désactiver" : "Activer", { cls: "btn-sm", onclick: run(() => api("POST", "/api/admin/users/enable", { id: u.id, enabled: !u.enabled })) }),
+        btn("Mot de passe", { cls: "btn-sm", onclick: () => passwordModal(u) }),
+        btn("Supprimer", { cls: "btn-sm btn-danger", onclick: run(async () => {
+          if (!confirm("Supprimer définitivement " + u.userid + " ?")) throw new Error("Annulé");
+          await api("POST", "/api/admin/users/delete", { id: u.id });
+        }, "Utilisateur supprimé") }))]), "Aucun utilisateur pour le moment."),
+  ];
+}
+
+async function adminGuests() {
+  const { guests } = await api("GET", "/api/admin/guests");
+  const nLocked = guests.filter((g) => g.locked).length;
+  const toggle = (g) => async () => {
+    try { await api("POST", "/api/admin/guests/lock", { vmid: g.vmid, locked: !g.locked }); toast((g.locked ? "Déverrouillée : " : "Verrouillée : ") + (g.name || g.vmid), "ok"); }
+    catch (x) { toast(x.message, "bad"); }
+    viewAdmin("guests");
+  };
+  return [
+    page("Machines", "Verrouillez une VM ou un CT pour empêcher sa suppression par les modérateurs. Ils gardent le démarrage, la console et la configuration.",
+      [btn("Tout verrouiller", { icon: "lock", onclick: async () => {
+        if (!confirm("Verrouiller toutes les VM et CT ?")) return;
+        try { const r = await api("POST", "/api/admin/guests/lock_all", {}); toast(r.count + " machine(s) verrouillée(s)", "ok"); } catch (x) { toast(x.message, "bad"); }
+        viewAdmin("guests");
+      } })]),
+    metrics([[guests.length, "machines"], [nLocked, "verrouillées"], [guests.length - nLocked, "libres"]]),
+    table(["ID", "Nom", "Type", "Nœud", "Statut", "Suppression", ""], guests.map((g) => [
+      mono(g.vmid), g.name, kindLabel(g.type), g.node,
+      status(g.status === "running" ? "on" : "", g.status === "running" ? "En marche" : "Arrêtée"),
+      g.locked ? h("span", { class: "tag accent" }, icon("lock"), "Verrouillée") : h("span", { class: "muted" }, "Autorisée"),
+      btn(g.locked ? "Déverrouiller" : "Verrouiller", { cls: "btn-sm", icon: g.locked ? "unlock" : "lock", onclick: toggle(g) })]), "Aucune VM ni CT sur ce serveur."),
+    h("p", { class: "callout" }, "La protection Proxmox est aussi activée sur les machines verrouillées : pour en supprimer une vous-même, déverrouillez-la d'abord."),
+  ];
+}
+
+async function adminPool() {
+  const p = await api("GET", "/api/admin/ippool" + (state.poolRefresh ? "?refresh=1" : ""));
+  state.poolRefresh = false;
+  const entries = h("textarea", { rows: 5, spellcheck: "false", placeholder: "203.0.113.0/24\n198.51.100.10-50\n192.0.2.7" });
+  const label = h("input", { placeholder: "Bloc OVH 1" });
+  const gw = h("input", { placeholder: "Détectée automatiquement" });
+  const submit = h("button", { class: "btn btn-primary", type: "submit" }, "Ajouter au pool");
+  const form = h("form", { class: "panel", onsubmit: async (e) => {
+    e.preventDefault(); submit.disabled = true;
+    try {
+      const r = await api("POST", "/api/admin/ippool/add", { entries: entries.value, label: label.value, gateway: gw.value });
+      toast(r.added + " adresse(s) ajoutée(s)" + (r.skipped ? " · " + r.skipped + " ignorée(s) (déjà présentes ou passerelle)" : ""), "ok");
+      state.poolRefresh = true; viewAdmin("pool");
+    } catch (x) { toast(x.message, "bad"); submit.disabled = false; }
+  } }, h("div", { class: "panel-body pool-form" },
+    h("div", {}, h("label", {}, "Bloc d'adresses"), entries, h("div", { class: "hint" }, "CIDR, plage ou adresse seule, une par ligne. Réseau, broadcast et passerelle sont retirés.")),
+    h("div", {}, L("Libellé", label), L("Passerelle", gw), h("div", { style: null }, h("label", {}, " "), submit))));
+  return [
+    page("Pool d'IP", "Collez un bloc : il est découpé automatiquement, puis chaque adresse est comparée à ce qui est configuré et actif sur Proxmox.",
+      [btn("Rescanner", { icon: "refresh", onclick: () => { state.poolRefresh = true; viewAdmin("pool"); } })]),
+    form,
+    poolTable(p, true),
+  ];
+}
+
+async function adminWhitelist() {
+  const w = await api("GET", "/api/admin/whitelist");
+  const ip = h("input", { class: "mono", placeholder: "203.0.113.5 ou 10.0.0.0/24", value: w.your_ip });
+  const label = h("input", { placeholder: "Bureau" });
+  const form = h("form", { class: "panel", onsubmit: async (e) => {
+    e.preventDefault();
+    try { await api("POST", "/api/admin/whitelist/add", { ip: ip.value, label: label.value }); toast("Adresse ajoutée", "ok"); viewAdmin("ips"); }
+    catch (x) { toast(x.message, "bad"); }
+  } }, h("div", { class: "panel-body grid3" }, L("Adresse ou réseau", ip), L("Libellé", label), h("div", {}, h("label", {}, " "), h("button", { class: "btn btn-primary", type: "submit" }, "Ajouter"))));
+  return [
+    page("Whitelist root", "Limite les adresses autorisées à ouvrir ce panneau avec le compte root. Les modérateurs ne sont pas concernés."),
+    setting("Whitelist active", "Refuse la connexion root depuis toute adresse absente de la liste. Votre adresse actuelle : " + w.your_ip + ".", w.enabled, async () => {
+      try { await api("POST", "/api/admin/whitelist/toggle", { enabled: !w.enabled }); toast(w.enabled ? "Whitelist désactivée" : "Whitelist activée", "ok"); viewAdmin("ips"); }
+      catch (x) { toast(x.message, "bad"); }
+    }),
+    form,
+    table(["Adresse / réseau", "Libellé", "Ajoutée le", ""], w.ips.map((r) => [mono(r.cidr), r.label, fmtDate(r.created_at),
+      btn("Retirer", { cls: "btn-sm btn-danger", onclick: async () => { try { await api("POST", "/api/admin/whitelist/delete", { id: r.id }); viewAdmin("ips"); } catch (x) { toast(x.message, "bad"); } } })]),
+    "Aucune adresse enregistrée. Vous pouvez en ajouter même quand la whitelist est désactivée."),
+  ];
+}
+
+async function adminAudit() {
+  const { audit } = await api("GET", "/api/admin/audit");
+  return [
+    page("Journal", "Les 200 dernières actions effectuées sur le panneau."),
+    table(["Date", "Compte", "Action", "Cible", "Adresse", "Détail"], audit.map((a) => [fmtDate(a.ts), mono(a.actor), h("code", { class: "act" }, a.action), a.target, mono(a.ip), a.detail]), "Journal vide."),
+  ];
+}
+
+/* ------------------------------------------------------------ pool d'IP */
+function poolTable(p, admin) {
+  let filter = "all";
+  const ips = p.ips;
+  const nUsed = ips.filter((r) => r.used_by).length;
+  const selected = new Set();
+  const wrap = h("div", {});
+  const usedBy = (u) => u && u.vmid ? kindLabel(u.type) + " " + u.vmid + (u.name ? " · " + u.name : "") : null;
+  const render = () => {
+    const list = ips.filter((r) => filter === "all" || (filter === "free" ? !r.used_by : r.used_by));
+    const fb = (k, t) => h("button", { type: "button", class: filter === k ? "on" : "", onclick: () => { filter = k; render(); } }, t);
+    const del = admin ? btn("Retirer du pool (" + selected.size + ")", { cls: "btn-sm btn-danger", disabled: !selected.size, onclick: async () => {
+      if (!confirm("Retirer " + selected.size + " adresse(s) du pool ?")) return;
+      try { await api("POST", "/api/admin/ippool/delete", { ids: [...selected] }); toast("Adresses retirées du pool", "ok"); viewAdmin("pool"); } catch (x) { toast(x.message, "bad"); }
+    } }) : null;
+    const headers = (admin ? [""] : []).concat(["Adresse", "Masque", "Passerelle", "Libellé", "Statut", "Utilisée par", "Détectée via"]);
+    const rows = list.map((r) => (admin ? [h("input", { type: "checkbox", "aria-label": "Sélectionner " + r.ip, checked: selected.has(r.id),
+      onchange: (e) => { e.target.checked ? selected.add(r.id) : selected.delete(r.id); render(); } })] : []).concat([
+      mono(r.ip), mono("/" + r.prefix), r.gateway ? mono(r.gateway) : null, r.label,
+      status(r.used_by ? "bad" : "on", r.used_by ? "Utilisée" : "Libre"), usedBy(r.used_by), r.used_by ? r.used_by.source : null]));
+    wrap.replaceChildren(
+      metrics([[ips.length, "adresses dans le pool"], [ips.length - nUsed, "libres"], [nUsed, "utilisées"]]),
+      h("div", { class: "toolbar" }, h("div", { class: "seg" }, fb("all", "Toutes"), fb("free", "Libres"), fb("used", "Utilisées")),
+        h("div", { class: "toolbar-r" }, p.scanned_at ? "Scan du " + fmtDate(p.scanned_at) : null, del)),
+      table(headers, rows, ips.length ? "Aucune adresse dans ce filtre." : "Le pool est vide." + (admin ? " Collez un bloc ci-dessus." : "")),
+      admin && p.outside && p.outside.length ? [h("h2", { class: "section" }, "Adresses utilisées hors pool"),
+        table(["Adresse", "Utilisée par", "Détectée via"], p.outside.map((r) => [mono(r.ip), usedBy(r), r.source]), "")] : null);
+  };
+  render();
+  return wrap;
+}
+
+/* --------------------------------------------------------- modals admin */
 function createUserModal() {
   const f = { username: h("input", { placeholder: "prenom.nom", required: true, autocomplete: "off" }),
     fullname: h("input", { placeholder: "Prénom Nom", required: true }),
-    email: h("input", { type: "email", placeholder: "optionnel" }),
-    password: h("input", { type: "text", autocomplete: "off", required: true }) };
+    email: h("input", { type: "email", placeholder: "Optionnel" }),
+    password: h("input", { class: "mono", type: "text", autocomplete: "off", required: true }) };
   f.password.value = genPassword();
-  const err = h("div", { class: "err" });
-  modal("Nouveau technicien", "Le compte est créé dans Proxmox (realm PVE) : aucun accès shell, aucun accès root.", (close) =>
-    h("form", { onsubmit: async (e) => {
-      e.preventDefault(); err.textContent = "";
-      try {
-        const body = Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.value]));
-        await api("POST", "/api/admin/users/create", body);
-        toast("Utilisateur créé. Transmettez-lui son mot de passe.", "ok"); close(); viewAdmin();
-      } catch (x) { err.textContent = x.message; }
-    } },
-      h("div", { class: "grid2" }, h("div", {}, h("label", {}, "Identifiant"), f.username), h("div", {}, h("label", {}, "Nom complet"), f.fullname)),
-      h("label", {}, "E-mail"), f.email,
-      h("label", {}, "Mot de passe initial"),
-      h("div", { class: "pw" }, f.password, h("button", { type: "button", class: "btn", onclick: () => { f.password.value = genPassword(); } }, "Générer")),
-      h("label", {}, "Rôle"), h("div", { class: "fixed" }, "🔒 " + "Modérateur — non modifiable"),
-      err, h("div", { class: "actions" }, h("button", { type: "button", class: "btn", onclick: close }, "Annuler"), h("button", { class: "btn pri", type: "submit" }, "Créer"))));
+  modal("Nouvel utilisateur", "Compte créé dans Proxmox (realm pve), sans accès au shell ni au compte root.", (close) => ({
+    submitLabel: "Créer",
+    body: [h("div", { class: "grid2" }, L("Identifiant", f.username), L("Nom complet", f.fullname)), L("E-mail", f.email),
+      h("label", {}, "Mot de passe initial"), h("div", { class: "inline" }, f.password, btn("Générer", { onclick: () => { f.password.value = genPassword(); } })),
+      h("label", {}, "Rôle"), h("div", { class: "fixed" }, icon("lock"), "Modérateur", h("span", { class: "dash" }, "· non modifiable"))],
+    onsubmit: async () => {
+      await api("POST", "/api/admin/users/create", Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.value])));
+      toast("Utilisateur créé. Transmettez-lui son mot de passe.", "ok"); close(); viewAdmin("users");
+    },
+  }));
 }
 
 function passwordModal(u) {
-  const pw = h("input", { type: "text", autocomplete: "off", required: true }); pw.value = genPassword();
-  const err = h("div", { class: "err" });
-  modal("Nouveau mot de passe", u.userid, (close) => h("form", { onsubmit: async (e) => {
-    e.preventDefault();
-    try { await api("POST", "/api/admin/users/password", { id: u.id, password: pw.value }); toast("Mot de passe modifié", "ok"); close(); }
-    catch (x) { err.textContent = x.message; }
-  } }, h("label", {}, "Mot de passe"), h("div", { class: "pw" }, pw, h("button", { type: "button", class: "btn", onclick: () => { pw.value = genPassword(); } }, "Générer")),
-    err, h("div", { class: "actions" }, h("button", { type: "button", class: "btn", onclick: close }, "Annuler"), h("button", { class: "btn pri", type: "submit" }, "Valider"))));
+  const pw = h("input", { class: "mono", type: "text", autocomplete: "off", required: true }); pw.value = genPassword();
+  modal("Nouveau mot de passe", u.userid, (close) => ({
+    submitLabel: "Enregistrer",
+    body: [h("label", {}, "Mot de passe"), h("div", { class: "inline" }, pw, btn("Générer", { onclick: () => { pw.value = genPassword(); } })),
+      h("div", { class: "hint" }, "Ses sessions ouvertes seront fermées.")],
+    onsubmit: async () => { await api("POST", "/api/admin/users/password", { id: u.id, password: pw.value }); toast("Mot de passe modifié", "ok"); close(); },
+  }));
 }
 
-/* -------------------------------------------------------- technicien */
-async function viewTech() {
-  const body = h("div", {});
-  $app.replaceChildren(shell(body));
+/* ---------------------------------------------------------- modérateur */
+async function viewTech(tab) {
+  tab = tab || "vms";
+  const nav = [["vms", "Machines", "server", () => viewTech("vms")], ["pool", "Pool d'IP", "globe", () => viewTech("pool")]];
+  const content = h("div", { class: "content" }, h("div", { class: "empty" }, "Chargement…"));
+  $app.replaceChildren(shell(nav, tab, content));
   try {
+    if (tab === "pool") {
+      const p = await api("GET", "/api/ippool");
+      return content.replaceChildren(page("Pool d'IP", "Adresses du pool et leur utilisation. Choisissez une adresse libre à la création d'un conteneur."), poolTable(p, false));
+    }
     const { vms } = await api("GET", "/api/vms");
     const run = vms.filter((v) => v.status === "running").length;
-    const doAct = async (v, action, label) => {
-      try { await api("POST", "/api/vms/action", { node: v.node, type: v.type, vmid: v.vmid, action }); toast(label + " envoyé(e) : " + (v.name || v.vmid), "ok"); setTimeout(viewTech, 1500); }
+    const act = (v, action, label) => async () => {
+      try { await api("POST", "/api/vms/action", { node: v.node, type: v.type, vmid: v.vmid, action }); toast(label + " : " + (v.name || v.vmid), "ok"); setTimeout(() => viewTech("vms"), 1500); }
       catch (x) { toast(x.message, "bad"); }
     };
-    body.append(
-      h("div", { class: "stats" },
-        h("div", { class: "card stat" }, h("b", {}, vms.length), h("span", {}, "Machines")),
-        h("div", { class: "card stat" }, h("b", {}, run), h("span", {}, "En marche")),
-        h("div", { class: "card stat" }, h("b", {}, vms.length - run), h("span", {}, "Arrêtées"))),
-      h("div", { class: "note" }, "Vous pouvez installer et gérer les VPS des clients. La suppression est réservée à l'administrateur."),
-      h("div", { class: "bar" }, h("h2", {}, "VPS clients"), h("div", { class: "row-actions" }, h("button", { class: "btn pri", onclick: createVmModal }, "+ Nouvelle VM"), h("button", { class: "btn pri", onclick: createCtModal }, "+ Nouveau CT"))),
-      h("div", { class: "card table-wrap" }, vms.length ? h("table", {},
-        h("thead", {}, h("tr", {}, ["ID", "Nom", "Type", "Nœud", "Statut", "vCPU", "RAM", "Disque", "Uptime", ""].map((x) => h("th", {}, x)))),
-        h("tbody", {}, vms.map((v) => h("tr", {},
-          h("td", {}, v.vmid), h("td", {}, v.name || "—"), h("td", {}, v.type === "qemu" ? "VM" : "CT"), h("td", {}, v.node),
-          h("td", {}, h("span", { class: "badge " + (v.status === "running" ? "ok" : "off") }, v.status === "running" ? "En marche" : "Arrêtée"),
-            v.locked ? h("span", { class: "badge", title: "Verrouillée par l'administrateur : suppression impossible" }, " 🔒") : null),
-          h("td", {}, v.maxcpu), h("td", {}, gb(v.maxmem)), h("td", {}, gb(v.maxdisk)), h("td", {}, dur(v.uptime)),
-          h("td", {}, h("div", { class: "row-actions" }, v.status === "running"
-            ? [h("button", { class: "btn sm", onclick: () => doAct(v, "shutdown", "Arrêt") }, "Arrêter"),
-               h("button", { class: "btn sm", onclick: () => doAct(v, "reboot", "Redémarrage") }, "Redémarrer"),
-               h("button", { class: "btn sm bad", onclick: () => { if (confirm("Coupure brutale de " + (v.name || v.vmid) + " ?")) doAct(v, "stop", "Arrêt forcé"); } }, "Forcer"),
-               h("a", { class: "btn sm", target: "_blank", rel: "noopener", href: "https://" + location.hostname + ":8006/?console=" + (v.type === "qemu" ? "kvm" : "lxc") + "&novnc=1&vmid=" + v.vmid + "&node=" + encodeURIComponent(v.node) }, "Console")]
-            : h("button", { class: "btn sm", onclick: () => doAct(v, "start", "Démarrage") }, "Démarrer")))))))
-        : h("div", { class: "empty" }, "Aucune machine visible.")));
-  } catch (x) { toast(x.message, "bad"); }
+    const consoleUrl = (v) => "https://" + location.hostname + ":8006/?console=" + (v.type === "qemu" ? "kvm" : "lxc") + "&novnc=1&vmid=" + v.vmid + "&node=" + encodeURIComponent(v.node);
+    content.replaceChildren(
+      page("Machines", "VPS des clients. Les machines verrouillées par l'administrateur ne peuvent pas être supprimées.",
+        [btn("Nouvelle VM", { cls: "btn-primary", icon: "plus", onclick: createVmModal }), btn("Nouveau CT", { icon: "plus", onclick: createCtModal })]),
+      metrics([[vms.length, "machines"], [run, "en marche"], [vms.length - run, "arrêtées"]]),
+      table(["ID", "Nom", "Type", "Nœud", "Statut", "vCPU", "RAM", "Disque", "Uptime", ""], vms.map((v) => [
+        mono(v.vmid),
+        h("span", { class: "name-cell" }, v.name || "—", v.locked ? h("span", { class: "tag", title: "Verrouillée par l'administrateur : suppression impossible" }, icon("lock"), "Verrouillée") : null),
+        kindLabel(v.type), v.node,
+        status(v.status === "running" ? "on" : "", v.status === "running" ? "En marche" : "Arrêtée"),
+        v.maxcpu, gb(v.maxmem), gb(v.maxdisk), dur(v.uptime),
+        h("div", { class: "row-actions" }, v.status === "running"
+          ? [btn("Console", { cls: "btn-sm", icon: "term", href: consoleUrl(v) }),
+             btn("Redémarrer", { cls: "btn-sm", onclick: act(v, "reboot", "Redémarrage") }),
+             btn("Arrêter", { cls: "btn-sm", onclick: act(v, "shutdown", "Arrêt") }),
+             btn("Forcer l'arrêt", { cls: "btn-sm btn-danger", onclick: () => { if (confirm("Couper brutalement " + (v.name || v.vmid) + " ?")) act(v, "stop", "Arrêt forcé")(); } })]
+          : btn("Démarrer", { cls: "btn-sm", onclick: act(v, "start", "Démarrage") }))]), "Aucune machine visible."));
+  } catch (x) { content.replaceChildren(h("div", { class: "panel" }, h("div", { class: "empty" }, x.message))); toast(x.message, "bad"); }
 }
+
+function bindNode(f, fields) {
+  f.node.onchange = async () => {
+    try {
+      const m = await api("GET", "/api/meta?node=" + encodeURIComponent(f.node.value));
+      for (const [k, key, empty] of fields) f[k].replaceChildren(...(empty ? [h("option", { value: "" }, empty)] : []), ...m[key].map((o) => h("option", { value: o }, o)));
+    } catch (x) { toast(x.message, "bad"); }
+  };
+}
+const sel = (opts, empty) => h("select", {}, empty ? h("option", { value: "" }, empty) : null, opts.map((o) => h("option", { value: o }, o)));
+const num = (min, max, value, step) => h("input", { type: "number", min, max, value, step: step || 1 });
 
 async function createVmModal() {
   let meta;
   try { meta = await api("GET", "/api/meta"); } catch (x) { return toast(x.message, "bad"); }
-  const sel = (opts, empty) => h("select", {}, empty ? h("option", { value: "" }, empty) : null, opts.map((o) => h("option", { value: o }, o)));
+  const NO_ISO = "Aucun, installer plus tard";
   const f = { node: sel(meta.nodes), name: h("input", { placeholder: "client-vps-01", required: true }),
-    cores: h("input", { type: "number", min: 1, max: meta.limits.cores, value: 2 }),
-    memory: h("input", { type: "number", min: 512, max: meta.limits.memory_mb, step: 512, value: 2048 }),
-    disk: h("input", { type: "number", min: 1, max: meta.limits.disk_gb, value: 32 }),
-    storage: sel(meta.storages), bridge: sel(meta.bridges), iso: sel(meta.isos, "Aucun (installer plus tard)"),
+    cores: num(1, meta.limits.cores, 2), memory: num(512, meta.limits.memory_mb, 2048, 512), disk: num(1, meta.limits.disk_gb, 32),
+    storage: sel(meta.storages), bridge: sel(meta.bridges), iso: sel(meta.isos, NO_ISO),
     ostype: h("select", {}, h("option", { value: "l26" }, "Linux"), h("option", { value: "win10" }, "Windows"), h("option", { value: "other" }, "Autre")) };
   f.node.value = meta.node;
-  f.node.onchange = async () => {
-    const m = await api("GET", "/api/meta?node=" + encodeURIComponent(f.node.value));
-    for (const [k, list, empty] of [["storage", m.storages], ["bridge", m.bridges], ["iso", m.isos, "Aucun (installer plus tard)"]]) {
-      f[k].replaceChildren(...(empty ? [h("option", { value: "" }, empty)] : []), ...list.map((o) => h("option", { value: o }, o)));
-    }
-  };
-  const err = h("div", { class: "err" });
-  const L = (t, el) => h("div", {}, h("label", {}, t), el);
-  modal("Nouvelle VM", "Créée via le portail. Vous pourrez la gérer mais pas la supprimer.", (close) => h("form", { onsubmit: async (e) => {
-    e.preventDefault(); err.textContent = "";
-    try {
-      const body = Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.value]));
-      const r = await api("POST", "/api/vms/create", body);
-      toast("VM " + r.vmid + " créée", "ok"); close(); setTimeout(viewTech, 1500);
-    } catch (x) { err.textContent = x.message; }
-  } },
-    L("Nœud", f.node), L("Nom", f.name),
-    h("div", { class: "grid2" }, L("vCPU", f.cores), L("RAM (Mo)", f.memory), L("Disque (Go)", f.disk), L("Stockage", f.storage), L("Réseau", f.bridge), L("Système", f.ostype)),
-    L("ISO d'installation", f.iso), err,
-    h("div", { class: "actions" }, h("button", { type: "button", class: "btn", onclick: close }, "Annuler"), h("button", { class: "btn pri", type: "submit" }, "Créer"))));
+  bindNode(f, [["storage", "storages"], ["bridge", "bridges"], ["iso", "isos", NO_ISO]]);
+  modal("Nouvelle VM", "Créée via le portail.", (close) => ({
+    submitLabel: "Créer la VM",
+    body: [h("div", { class: "grid2" }, L("Nœud", f.node), L("Nom", f.name)),
+      h("div", { class: "grid3" }, L("vCPU", f.cores), L("RAM (Mo)", f.memory), L("Disque (Go)", f.disk)),
+      h("div", { class: "grid3" }, L("Stockage", f.storage), L("Réseau", f.bridge), L("Système", f.ostype)),
+      L("ISO d'installation", f.iso)],
+    onsubmit: async () => {
+      const r = await api("POST", "/api/vms/create", Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.value])));
+      toast("VM " + r.vmid + " créée", "ok"); close(); setTimeout(() => viewTech("vms"), 1500);
+    },
+  }));
 }
 
 async function createCtModal() {
   let meta;
   try { meta = await api("GET", "/api/meta"); } catch (x) { return toast(x.message, "bad"); }
-  const sel = (opts) => h("select", {}, opts.map((o) => h("option", { value: o }, o)));
+  let pool = { ips: [] };
+  try { pool = await api("GET", "/api/ippool"); } catch (_) { /* pool indisponible : DHCP seulement */ }
+  const free = pool.ips.filter((r) => !r.used_by);
   const f = { node: sel(meta.nodes), hostname: h("input", { placeholder: "client-ct-01", required: true }),
     template: sel(meta.templates), storage: sel(meta.ct_storages), bridge: sel(meta.bridges),
-    cores: h("input", { type: "number", min: 1, max: meta.limits.cores, value: 1 }),
-    memory: h("input", { type: "number", min: 128, max: meta.limits.memory_mb, step: 128, value: 1024 }),
-    disk: h("input", { type: "number", min: 1, max: meta.limits.disk_gb, value: 8 }),
-    password: h("input", { type: "text", autocomplete: "off", required: true }) };
+    ip_id: h("select", {}, h("option", { value: "" }, "DHCP"), free.map((r) => h("option", { value: r.id }, r.ip + "/" + r.prefix + (r.label ? " · " + r.label : "")))),
+    cores: num(1, meta.limits.cores, 1), memory: num(128, meta.limits.memory_mb, 1024, 128), disk: num(1, meta.limits.disk_gb, 8),
+    password: h("input", { class: "mono", type: "text", autocomplete: "off", required: true }) };
   f.password.value = genPassword();
   f.node.value = meta.node;
-  f.node.onchange = async () => {
-    const m = await api("GET", "/api/meta?node=" + encodeURIComponent(f.node.value));
-    for (const [k, list] of [["template", m.templates], ["storage", m.ct_storages], ["bridge", m.bridges]]) {
-      f[k].replaceChildren(...list.map((o) => h("option", { value: o }, o)));
-    }
-  };
-  const err = h("div", { class: "err" });
-  const L = (t, el) => h("div", {}, h("label", {}, t), el);
-  modal("Nouveau conteneur (CT)", "Créé via le portail (non privilégié). Vous pourrez le gérer mais pas le supprimer.", (close) => h("form", { onsubmit: async (e) => {
-    e.preventDefault(); err.textContent = "";
-    try {
-      const body = Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.value]));
-      const r = await api("POST", "/api/ct/create", body);
-      toast("CT " + r.vmid + " créé", "ok"); close(); setTimeout(viewTech, 1500);
-    } catch (x) { err.textContent = x.message; }
-  } },
-    L("Nœud", f.node), L("Nom d'hôte", f.hostname), L("Modèle (template)", f.template),
-    h("div", { class: "grid2" }, L("vCPU", f.cores), L("RAM (Mo)", f.memory), L("Disque (Go)", f.disk), L("Stockage", f.storage)),
-    L("Réseau", f.bridge),
-    h("label", {}, "Mot de passe root du CT"),
-    h("div", { class: "pw" }, f.password, h("button", { type: "button", class: "btn", onclick: () => { f.password.value = genPassword(); } }, "Générer")),
-    err,
-    h("div", { class: "actions" }, h("button", { type: "button", class: "btn", onclick: close }, "Annuler"), h("button", { class: "btn pri", type: "submit" }, "Créer"))));
+  bindNode(f, [["template", "templates"], ["storage", "ct_storages"], ["bridge", "bridges"]]);
+  modal("Nouveau conteneur", "Conteneur non privilégié, créé via le portail.", (close) => ({
+    submitLabel: "Créer le conteneur",
+    body: [h("div", { class: "grid2" }, L("Nœud", f.node), L("Nom d'hôte", f.hostname)),
+      L("Modèle", f.template),
+      h("div", { class: "grid3" }, L("vCPU", f.cores), L("RAM (Mo)", f.memory), L("Disque (Go)", f.disk)),
+      h("div", { class: "grid3" }, L("Stockage", f.storage), L("Réseau", f.bridge), L("Adresse IP", f.ip_id)),
+      h("div", { class: "hint" }, free.length + " adresse(s) libre(s) dans le pool."),
+      h("label", {}, "Mot de passe root du conteneur"), h("div", { class: "inline" }, f.password, btn("Générer", { onclick: () => { f.password.value = genPassword(); } }))],
+    onsubmit: async () => {
+      const r = await api("POST", "/api/ct/create", Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.value])));
+      toast("CT " + r.vmid + " créé" + (r.ip ? " avec l'adresse " + r.ip : ""), "ok"); close(); setTimeout(() => viewTech("vms"), 1500);
+    },
+  }));
 }
 
 /* -------------------------------------------------------------- boot */
@@ -338,6 +461,8 @@ async function boot() {
     if (!me.auth) { state.me = null; return viewLogin(); }
     state.me = me; state.csrf = me.csrf;
     me.role === "admin" ? viewAdmin() : viewTech();
-  } catch (x) { $app.replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, "Service indisponible : " + x.message))); }
+  } catch (x) {
+    $app.replaceChildren(h("div", { class: "login" }, h("div", { class: "login-box" }, h("h1", {}, "Service indisponible"), h("p", {}, x.message))));
+  }
 }
 boot();
