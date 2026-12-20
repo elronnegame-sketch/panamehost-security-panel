@@ -134,7 +134,16 @@ async function viewAdmin(tab) {
     }
     const { users, role_label } = await api("GET", "/api/admin/users");
     const act = users.filter((u) => u.enabled).length;
+    const st = await api("GET", "/api/admin/settings");
     body.append(
+      h("div", { class: "note" },
+        h("b", {}, "Création de VM / CT dans Proxmox (boutons natifs) : "),
+        h("span", { class: "badge " + (st.native_create ? "ok" : "wait") }, st.native_create ? "Activée" : "Désactivée"),
+        " — Activée, les modérateurs peuvent créer eux-mêmes des VM et CT depuis l'interface Proxmox (toujours sans shell sur le PVE). Attention : Proxmox lie création et suppression au même droit, ils pourront donc aussi supprimer. Désactivée, ils créent via ce portail et ne peuvent rien supprimer. ",
+        h("button", { class: "btn sm " + (st.native_create ? "bad" : "pri"), onclick: async () => {
+          if (!st.native_create && !confirm("Activer la création native ? Les modérateurs pourront aussi supprimer des VM et CT dans Proxmox.")) return;
+          try { await api("POST", "/api/admin/settings/native_create", { enabled: !st.native_create }); toast(st.native_create ? "Création native désactivée" : "Création native activée", "ok"); viewAdmin(); }
+          catch (x) { toast(x.message, "bad"); } } }, st.native_create ? "Désactiver" : "Activer")),
       h("div", { class: "stats" },
         h("div", { class: "card stat" }, h("b", {}, users.length), h("span", {}, "Techniciens")),
         h("div", { class: "card stat" }, h("b", {}, act), h("span", {}, "Comptes actifs")),
