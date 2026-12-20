@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import ssl
 import sys
@@ -1101,6 +1102,101 @@ def h_pool(c):
     return 200, out
 
 
+# ------------------------------------------------------- pare-feu XDP
+# Le panneau parle à XDPGuard via le pont root panamehost-xdpbridge (socket Unix, liste fermée
+# d'opérations validées). Contrat des commandes : CONTRAT-XDP.md.
+XDP_SOCK = "/run/panamehost/xdp.sock"
+XDP_CFG = ("mode", "pps", "syn", "udp", "icmp", "amp", "ban_sec", "drop_frag")
+
+
+def xdp(op, **args):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(30)
+    buf = b""
+    try:
+        s.connect(CFG.get("xdp_socket", XDP_SOCK))
+        s.sendall((json.dumps({"op": op, "args": args}) + "\n").encode())
+        while not buf.endswith(b"\n") and len(buf) < 8000000:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+    except OSError:
+        raise ApiError(502, "Pont XDP injoignable : le service panamehost-xdpbridge est-il démarré ?")
+    finally:
+        s.close()
+    try:
+        r = json.loads(buf.decode())
+    except ValueError:
+        raise ApiError(502, "Réponse invalide du pont XDP")
+    if not r.get("ok"):
+        raise ApiError(400, str(r.get("error", "Erreur XDP"))[:300])
+    return r.get("data")
+
+
+def h_xdp(c):
+    out, errors = {}, {}
+    for key, op, args in (("status", "status", {}), ("cfg", "cfg_show", {}), ("stats", "stats", {}),
+                          ("ports", "port_list", {}), ("whitelist", "lpm_list", {"kind": "whitelist"}),
+                          ("blacklist", "lpm_list", {"kind": "blacklist"}), ("bans", "bans", {})):
+        try:
+            out[key] = xdp(op, **args)
+        except ApiError as e:
+            out[key] = None
+            errors[key] = e.msg
+            if key == "status" and e.status == 502:  # pont absent : inutile d'insister
+                break
+    out["errors"] = errors
+    return 200, out
+
+
+def h_xdp_cfg(c):
+    values = c.body.get("values")
+    if not isinstance(values, dict) or not values:
+        raise ApiError(400, "Aucune valeur")
+    for name, value in values.items():
+        if name not in XDP_CFG:
+            raise ApiError(400, "Paramètre inconnu : %s" % name)
+        xdp("cfg_set", name=name, value=value)
+    audit(c.sess["userid"], "xdp_cfg", ",".join(sorted(values)), c.ip, json.dumps(values)[:300])
+    return 200, {"ok": True}
+
+
+def h_xdp_port(c):
+    b = c.body
+    xdp("port_set", port=b.get("port"), proto=b.get("proto"), action=b.get("action"), pps=b.get("pps"))
+    audit(c.sess["userid"], "xdp_port_set", "%s/%s" % (b.get("port"), b.get("proto")), c.ip,
+          "%s %s" % (b.get("action"), b.get("pps") or ""))
+    return 200, {"ok": True}
+
+
+def h_xdp_port_del(c):
+    xdp("port_del", port=c.body.get("port"), proto=c.body.get("proto"))
+    audit(c.sess["userid"], "xdp_port_del", "%s/%s" % (c.body.get("port"), c.body.get("proto")), c.ip)
+    return 200, {"ok": True}
+
+
+def h_xdp_lpm(c):
+    op = c.body.get("op")
+    if op not in ("add", "del"):
+        raise ApiError(400, "Opération invalide")
+    xdp("lpm_" + op, kind=c.body.get("kind"), cidr=c.body.get("cidr"))
+    audit(c.sess["userid"], "xdp_%s_%s" % (c.body.get("kind"), op), str(c.body.get("cidr"))[:60], c.ip)
+    return 200, {"ok": True}
+
+
+def h_xdp_ban(c):
+    op = c.body.get("op")
+    if op == "ban":
+        xdp("ban", ip=c.body.get("ip"), sec=c.body.get("sec", 3600))
+    elif op == "unban":
+        xdp("unban", ip=c.body.get("ip"))
+    else:
+        raise ApiError(400, "Opération invalide")
+    audit(c.sess["userid"], "xdp_" + op, str(c.body.get("ip"))[:60], c.ip)
+    return 200, {"ok": True}
+
+
 # (méthode, chemin) -> (fonction, niveau d'accès)
 ROUTES = {
     ("POST", "/api/login"): (h_login, None),
@@ -1112,6 +1208,12 @@ ROUTES = {
     ("POST", "/api/admin/users/password"): (h_user_password, "admin"),
     ("POST", "/api/admin/users/delete"): (h_user_delete, "admin"),
     ("GET", "/api/admin/audit"): (h_audit, "admin"),
+    ("GET", "/api/admin/xdp"): (h_xdp, "admin"),
+    ("POST", "/api/admin/xdp/cfg"): (h_xdp_cfg, "admin"),
+    ("POST", "/api/admin/xdp/port"): (h_xdp_port, "admin"),
+    ("POST", "/api/admin/xdp/port_del"): (h_xdp_port_del, "admin"),
+    ("POST", "/api/admin/xdp/lpm"): (h_xdp_lpm, "admin"),
+    ("POST", "/api/admin/xdp/ban"): (h_xdp_ban, "admin"),
     ("GET", "/api/admin/guests"): (h_guests, "admin"),
     ("POST", "/api/admin/guests/lock"): (h_lock, "admin"),
     ("POST", "/api/admin/guests/lock_all"): (h_lock_all, "admin"),
@@ -1157,7 +1259,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
-        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' https://fonts.googleapis.com; "
+                         "font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         if self.server.tls:
             self.send_header("Strict-Transport-Security", "max-age=31536000")
         if cookie:

@@ -43,6 +43,7 @@ id panamehost >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /n
 install -d -m 755 -o root -g root "$APP" "$APP/static"
 install -m 644 "$SRC/server.py" "$APP/server.py"
 install -m 644 "$SRC"/static/* "$APP/static/"
+install -m 755 -o root -g root "$SRC/xdpbridge.py" "$APP/xdpbridge.py"
 install -m 755 -o root -g root "$SRC/reset-whitelist.sh" /usr/local/sbin/panamehost-reset-whitelist
 install -m 755 -o root -g root "$SRC/update.sh" /usr/local/sbin/panamehost-update
 install -d -m 750 -o root -g panamehost "$ETC" "$ETC/tls"
@@ -117,7 +118,26 @@ SystemCallFilter=@system-service
 [Install]
 WantedBy=multi-user.target
 EOF
+# Pont root vers XDPGuard (socket Unix réservé au groupe panamehost, opérations validées)
+cat > /etc/systemd/system/panamehost-xdpbridge.service <<EOF
+[Unit]
+Description=Pont PanameHost vers XDPGuard
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I $APP/xdpbridge.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
 systemctl daemon-reload
+systemctl enable --now panamehost-xdpbridge
+systemctl restart panamehost-xdpbridge
 systemctl enable --now panamehost
 systemctl restart panamehost
 

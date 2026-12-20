@@ -20,6 +20,30 @@ python3 -I -c "import ast,sys;ast.parse(open('$TMP/server.py',encoding='utf-8').
 install -m 644 "$TMP/server.py" "$APP/server.py"
 install -m 644 "$TMP"/static/* "$APP/static/"
 install -m 755 -o root -g root "$TMP/update.sh" /usr/local/sbin/panamehost-update
+install -m 755 -o root -g root "$TMP/xdpbridge.py" "$APP/xdpbridge.py"
+
+# Pont root vers XDPGuard (créé s'il n'existe pas encore)
+if [ ! -f /etc/systemd/system/panamehost-xdpbridge.service ]; then
+  cat > /etc/systemd/system/panamehost-xdpbridge.service <<EOF
+[Unit]
+Description=Pont PanameHost vers XDPGuard
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I $APP/xdpbridge.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable panamehost-xdpbridge
+fi
+systemctl restart panamehost-xdpbridge
 install -m 755 -o root -g root "$TMP/reset-whitelist.sh" /usr/local/sbin/panamehost-reset-whitelist
 
 # Pool d'IP : lecture des IP via l'agent invité des VM (PVE 9 : VM.GuestAgent.Audit, PVE 8 : VM.Monitor)
