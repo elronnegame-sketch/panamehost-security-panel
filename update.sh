@@ -9,7 +9,11 @@ BRANCH="${PANAMEHOST_BRANCH:-main}"
 APP=/opt/panamehost
 
 [ "$(id -u)" -eq 0 ] || { echo "Lancez ce script en root." >&2; exit 1; }
-[ -d "$APP" ] || { echo "Portail non installé : lancez d'abord install.sh." >&2; exit 1; }
+if [ ! -f "$APP/server.py" ] || [ ! -f /etc/panamehost/config.json ]; then
+  echo ">> Panneau pas encore installé sur ce serveur : installation complète automatique."
+  curl -fsSL "https://raw.githubusercontent.com/$REPO/$BRANCH/install.sh" -o /tmp/panamehost-install.sh
+  exec bash /tmp/panamehost-install.sh "$@"
+fi
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 echo ">> Téléchargement de $REPO@$BRANCH"
