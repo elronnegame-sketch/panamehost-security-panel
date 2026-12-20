@@ -58,7 +58,8 @@ chown root:panamehost "$ETC/tls/"*.pem; chmod 640 "$ETC/tls/"*.pem
 cp /etc/pve/pve-root-ca.pem "$ETC/pve-root-ca.pem"; chown root:panamehost "$ETC/pve-root-ca.pem"; chmod 640 "$ETC/pve-root-ca.pem"
 
 # --- 4. Rôles Proxmox + compte de service (sert uniquement à CRÉER des VM)
-MOD_PRIVS="VM.Audit VM.Console VM.PowerMgmt VM.Snapshot VM.Config.CPU VM.Config.Memory VM.Config.Disk VM.Config.Network VM.Config.Options VM.Config.CDROM Datastore.Audit Sys.Audit Pool.Audit"
+MOD_PRIVS="VM.Audit VM.Console VM.PowerMgmt VM.Snapshot VM.Config.CPU VM.Config.Memory VM.Config.Disk VM.Config.Network VM.Config.Options VM.Config.CDROM Datastore.Audit Sys.Audit Pool.Audit VM.Allocate VM.Config.HWType Datastore.AllocateSpace Datastore.AllocateTemplate SDN.Use"
+# (le portail peut retirer les 5 derniers droits via l'interrupteur « Création native »)
 SVC_PRIVS="VM.Allocate VM.Audit VM.Config.CPU VM.Config.Memory VM.Config.Disk VM.Config.Network VM.Config.Options VM.Config.CDROM VM.Config.HWType Datastore.Allocate Datastore.AllocateSpace Datastore.Audit Sys.Audit SDN.Use"
 pveum role add PanameModerateur --privs "$MOD_PRIVS" 2>/dev/null || pveum role modify PanameModerateur --privs "$MOD_PRIVS"
 pveum role add "$SVC_ROLE" --privs "$SVC_PRIVS" 2>/dev/null || pveum role modify "$SVC_ROLE" --privs "$SVC_PRIVS"

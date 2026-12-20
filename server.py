@@ -211,7 +211,7 @@ def native_create_enabled():
     conn = db()
     r = conn.execute("SELECT value FROM settings WHERE key='native_create'").fetchone()
     conn.close()
-    return bool(r and r["value"] == "1")
+    return not r or r["value"] == "1"  # activée par défaut
 
 
 def role_privs():

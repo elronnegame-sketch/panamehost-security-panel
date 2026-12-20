@@ -22,6 +22,20 @@ install -m 644 "$TMP"/static/* "$APP/static/"
 install -m 755 -o root -g root "$TMP/update.sh" /usr/local/sbin/panamehost-update
 install -m 755 -o root -g root "$TMP/reset-whitelist.sh" /usr/local/sbin/panamehost-reset-whitelist
 
+# Ré-applique le rôle des modérateurs (création native activée sauf si désactivée dans le panel)
+BASE="VM.Audit VM.Console VM.PowerMgmt VM.Snapshot VM.Config.CPU VM.Config.Memory VM.Config.Disk VM.Config.Network VM.Config.Options VM.Config.CDROM Datastore.Audit Sys.Audit Pool.Audit"
+CREATE="VM.Allocate VM.Config.HWType Datastore.AllocateSpace Datastore.AllocateTemplate SDN.Use"
+NATIVE="$(python3 -I -c "
+import sqlite3
+try:
+    r = sqlite3.connect('/var/lib/panamehost/panamehost.db').execute(\"SELECT value FROM settings WHERE key='native_create'\").fetchone()
+    print('0' if r and r[0] == '0' else '1')
+except Exception:
+    print('1')
+")"
+if [ "$NATIVE" = "1" ]; then PRIVS="$BASE $CREATE"; else PRIVS="$BASE"; fi
+pveum role modify PanameModerateur --privs "$PRIVS" && echo ">> Rôle des modérateurs mis à jour (création native : $([ "$NATIVE" = 1 ] && echo activée || echo désactivée))"
+
 systemctl restart panamehost
 sleep 1
 if systemctl is-active --quiet panamehost; then
