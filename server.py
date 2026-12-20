@@ -1197,6 +1197,212 @@ def h_xdp_ban(c):
     return 200, {"ok": True}
 
 
+# ------------------------------------------------- alertes Telegram DDoS
+# Le token du bot vient, dans l'ordre : du panneau (base), de config.json (« telegram_token »,
+# « telegram_chat_id »), ou de la variable d'environnement PANAMEHOST_TELEGRAM_TOKEN.
+# Un fil de surveillance lit les compteurs XDPGuard toutes les 10 s : si le débit de paquets
+# bloqués dépasse le seuil, il envoie une alerte, puis un message de fin quand l'attaque cesse.
+TOKEN_RE = re.compile(r"^\d{5,12}:[A-Za-z0-9_-]{30,64}$")
+DROP_KEYS = ("blacklist", "banned", "rate", "syn", "udp", "icmp", "amp", "tcpflags", "frag", "malformed", "port_block", "port_limit")
+DROP_LABELS = {"blacklist": "blacklist", "banned": "sources bannies", "rate": "limite paquets/s", "syn": "SYN flood",
+               "udp": "UDP flood", "icmp": "ICMP flood", "amp": "amplification UDP", "tcpflags": "drapeaux TCP invalides",
+               "frag": "fragments IP", "malformed": "paquets malformés", "port_block": "port bloqué", "port_limit": "limite par port"}
+MON_INTERVAL = 10
+MON_END_AFTER = 60
+MON = {"attack": False, "since": 0, "peak": 0, "last_high": 0, "prev": None, "prev_t": 0, "rate": 0, "error": ""}
+
+
+def get_setting(key, default=""):
+    conn = db()
+    r = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    conn.close()
+    return r["value"] if r else default
+
+
+def set_setting(key, value):
+    conn = db()
+    if value is None:
+        conn.execute("DELETE FROM settings WHERE key=?", (key,))
+    else:
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (key, str(value)))
+    conn.commit()
+    conn.close()
+
+
+def tg_conf():
+    token, src = get_setting("tg_token"), "panel"
+    if not token:
+        token, src = str(CFG.get("telegram_token") or os.environ.get("PANAMEHOST_TELEGRAM_TOKEN", "")).strip(), "config"
+    chat = get_setting("tg_chat") or str(CFG.get("telegram_chat_id") or "").strip()
+    if not TOKEN_RE.match(token):
+        token, src = "", ""
+    return token, chat, src
+
+
+def tg_api(token, method, data=None, timeout=15):
+    """Appel HTTPS à l'API Bot Telegram. Le token n'apparaît jamais dans les erreurs ni les logs."""
+    req = urlreq.Request("https://api.telegram.org/bot%s/%s" % (token, method),
+                         data=uparse.urlencode(data).encode() if data else None, method="POST" if data else "GET")
+    try:
+        with urlreq.urlopen(req, timeout=timeout, context=ssl.create_default_context()) as r:
+            j = json.loads(r.read().decode())
+    except urlerr.HTTPError as e:
+        try:
+            j = json.loads(e.read().decode())
+        except ValueError:
+            raise ApiError(502, "Telegram a refusé la requête (HTTP %d)" % e.code)
+    except (urlerr.URLError, OSError, ValueError):
+        raise ApiError(502, "Telegram injoignable depuis le serveur")
+    if not j.get("ok"):
+        raise ApiError(400, "Telegram : %s" % str(j.get("description", "erreur"))[:200])
+    return j.get("result")
+
+
+def tg_send(text):
+    token, chat, _ = tg_conf()
+    if not token or not chat:
+        return False
+    tg_api(token, "sendMessage", {"chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": "true"})
+    return True
+
+
+def _fmt(n):
+    return "{:,.0f}".format(n).replace(",", " ")
+
+
+def _dur(s):
+    s = int(s)
+    return "%d h %02d min" % (s // 3600, s % 3600 // 60) if s >= 3600 else "%d min %02d s" % (s // 60, s % 60) if s >= 60 else "%d s" % s
+
+
+def monitor_tick():
+    if get_setting("tg_enabled", "0") != "1":
+        MON["prev"] = None
+        return
+    token, chat, _ = tg_conf()
+    if not token or not chat:
+        return
+    s = xdp("stats") or {}
+    now = time.time()
+    prev, pt = MON["prev"], MON["prev_t"]
+    MON["prev"], MON["prev_t"] = s, now
+    if not prev:
+        return
+    dt = max(now - pt, 1.0)
+    deltas = {k: max(0, int(s.get(k) or 0) - int(prev.get(k) or 0)) / dt for k in DROP_KEYS}
+    rate = sum(deltas.values())
+    MON["rate"] = rate
+    try:
+        threshold = max(1, int(get_setting("tg_threshold", "5000") or 5000))
+    except ValueError:
+        threshold = 5000
+    host = html_escape(socket.gethostname())
+    if rate >= threshold:
+        MON["last_high"] = now
+        if not MON["attack"]:
+            MON.update(attack=True, since=now, peak=rate)
+            top = sorted(((v, k) for k, v in deltas.items() if v > 0), reverse=True)[:3]
+            causes = "\n".join("• %s : %s p/s" % (DROP_LABELS[k], _fmt(v)) for v, k in top)
+            try:
+                mode = int((xdp("cfg_show") or {}).get("mode", 1))
+            except (ApiError, ValueError, TypeError):
+                mode = 1
+            state = "XDPGuard bloque l'attaque." if mode == 1 else "⚠️ Mode Surveillance : rien n'est bloqué, passez en mode Actif dans le panneau."
+            tg_send("🚨 <b>Attaque DDoS détectée</b> sur <b>%s</b>\n\nPaquets rejetés : <b>%s p/s</b>\n%s\n\n%s" % (host, _fmt(rate), causes, state))
+            audit("surveillance", "ddos_debut", host, "", "%s p/s" % _fmt(rate))
+        else:
+            MON["peak"] = max(MON["peak"], rate)
+    elif MON["attack"] and now - MON["last_high"] >= MON_END_AFTER:
+        MON["attack"] = False
+        tg_send("✅ <b>Attaque terminée</b> sur <b>%s</b>\n\nDurée : %s\nPic : %s p/s rejetés" % (host, _dur(MON["last_high"] - MON["since"]), _fmt(MON["peak"])))
+        audit("surveillance", "ddos_fin", host, "", "pic %s p/s" % _fmt(MON["peak"]))
+
+
+def html_escape(s):
+    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def monitor_loop():
+    while True:
+        time.sleep(MON_INTERVAL)
+        try:
+            monitor_tick()
+            MON["error"] = ""
+        except ApiError as e:
+            MON["error"] = e.msg
+        except Exception:
+            log.exception("surveillance DDoS")
+
+
+def h_tg(c):
+    token, chat, src = tg_conf()
+    return 200, {"enabled": get_setting("tg_enabled", "0") == "1", "configured": bool(token), "source": src,
+                 "token_hint": (token[:4] + "…" + token[-4:]) if token else "", "chat_id": chat,
+                 "threshold": int(get_setting("tg_threshold", "5000") or 5000),
+                 "monitor": {"attack": MON["attack"], "since": int(MON["since"]), "rate": int(MON["rate"]),
+                             "peak": int(MON["peak"]), "error": MON["error"]}}
+
+
+def h_tg_save(c):
+    b = c.body
+    changed = []
+    if b.get("remove_token"):
+        set_setting("tg_token", None)
+        changed.append("token supprimé")
+    token = str(b.get("token") or "").strip()
+    if token:
+        if not TOKEN_RE.match(token):
+            raise ApiError(400, "Format de token invalide (attendu : 123456789:ABC…)")
+        me = tg_api(token, "getMe")  # vérifie le token avant de l'enregistrer
+        set_setting("tg_token", token)
+        changed.append("token (@%s)" % me.get("username", "?"))
+    if "chat_id" in b:
+        chat = str(b.get("chat_id") or "").strip()
+        if chat and not re.match(r"^-?\d{1,20}$|^@[A-Za-z0-9_]{5,64}$", chat):
+            raise ApiError(400, "Chat ID invalide")
+        set_setting("tg_chat", chat or None)
+        changed.append("chat")
+    if "threshold" in b:
+        try:
+            thr = int(b.get("threshold"))
+        except (TypeError, ValueError):
+            raise ApiError(400, "Seuil invalide")
+        if not 1 <= thr <= 1000000000:
+            raise ApiError(400, "Seuil hors limites")
+        set_setting("tg_threshold", thr)
+        changed.append("seuil")
+    if "enabled" in b:
+        on = bool(b.get("enabled"))
+        if on and not all(tg_conf()[:2]):
+            raise ApiError(400, "Renseignez d'abord le token du bot et le chat ID")
+        set_setting("tg_enabled", "1" if on else "0")
+        MON["prev"] = None
+        changed.append("alertes " + ("activées" if on else "désactivées"))
+    audit(c.sess["userid"], "telegram", ", ".join(changed)[:200], c.ip)
+    return 200, {"ok": True}
+
+
+def h_tg_detect(c):
+    token = str(c.body.get("token") or "").strip() or tg_conf()[0]
+    if not TOKEN_RE.match(token):
+        raise ApiError(400, "Renseignez d'abord un token valide")
+    chats = {}
+    for u in tg_api(token, "getUpdates", {"limit": 100, "timeout": 0}) or []:
+        m = u.get("message") or u.get("channel_post") or u.get("my_chat_member") or {}
+        ch = m.get("chat") or {}
+        if "id" in ch:
+            name = ch.get("title") or " ".join(x for x in (ch.get("first_name"), ch.get("last_name")) if x) or ch.get("username") or ""
+            chats[ch["id"]] = {"id": str(ch["id"]), "name": name[:80], "type": ch.get("type", "")}
+    return 200, {"chats": list(chats.values())}
+
+
+def h_tg_test(c):
+    if not tg_send("🛡️ <b>Panneau de sécurité PanameHost</b>\nTest des alertes DDoS depuis <b>%s</b> : ça fonctionne." % html_escape(socket.gethostname())):
+        raise ApiError(400, "Renseignez d'abord le token du bot et le chat ID")
+    audit(c.sess["userid"], "telegram_test", "", c.ip)
+    return 200, {"ok": True}
+
+
 # (méthode, chemin) -> (fonction, niveau d'accès)
 ROUTES = {
     ("POST", "/api/login"): (h_login, None),
@@ -1208,6 +1414,10 @@ ROUTES = {
     ("POST", "/api/admin/users/password"): (h_user_password, "admin"),
     ("POST", "/api/admin/users/delete"): (h_user_delete, "admin"),
     ("GET", "/api/admin/audit"): (h_audit, "admin"),
+    ("GET", "/api/admin/telegram"): (h_tg, "admin"),
+    ("POST", "/api/admin/telegram"): (h_tg_save, "admin"),
+    ("POST", "/api/admin/telegram/detect"): (h_tg_detect, "admin"),
+    ("POST", "/api/admin/telegram/test"): (h_tg_test, "admin"),
     ("GET", "/api/admin/xdp"): (h_xdp, "admin"),
     ("POST", "/api/admin/xdp/cfg"): (h_xdp_cfg, "admin"),
     ("POST", "/api/admin/xdp/port"): (h_xdp_port, "admin"),
@@ -1357,6 +1567,7 @@ def main():
     CTX = make_pve_ctx()
     os.umask(0o077)
     init_db()
+    threading.Thread(target=monitor_loop, name="ddos-monitor", daemon=True).start()
     srv =Server((CFG["listen"], int(CFG["port"])), Handler)
     if CFG.get("tls_cert") and os.path.exists(CFG["tls_cert"]):
         sc = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
