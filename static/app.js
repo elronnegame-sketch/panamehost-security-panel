@@ -95,11 +95,38 @@ async function viewAdmin(tab) {
   tab = tab || "users";
   const nav = h("div", { class: "nav" },
     h("button", { class: "btn sm" + (tab === "users" ? " pri" : ""), onclick: () => viewAdmin("users") }, "Utilisateurs"),
+    h("button", { class: "btn sm" + (tab === "guests" ? " pri" : ""), onclick: () => viewAdmin("guests") }, "VM / CT"),
     h("button", { class: "btn sm" + (tab === "ips" ? " pri" : ""), onclick: () => viewAdmin("ips") }, "Whitelist IP"),
     h("button", { class: "btn sm" + (tab === "audit" ? " pri" : ""), onclick: () => viewAdmin("audit") }, "Journal"));
   const body = h("div", {});
   $app.replaceChildren(shell(body, nav));
   try {
+    if (tab === "guests") {
+      const { guests } = await api("GET", "/api/admin/guests");
+      const nLocked = guests.filter((g) => g.locked).length;
+      const toggle = async (g) => {
+        try { await api("POST", "/api/admin/guests/lock", { vmid: g.vmid, locked: !g.locked }); toast((g.locked ? "Déverrouillée : " : "Verrouillée : ") + (g.name || g.vmid), "ok"); viewAdmin("guests"); }
+        catch (x) { toast(x.message, "bad"); }
+      };
+      body.append(
+        h("div", { class: "stats" },
+          h("div", { class: "card stat" }, h("b", {}, guests.length), h("span", {}, "VM / CT")),
+          h("div", { class: "card stat" }, h("b", {}, nLocked), h("span", {}, "Verrouillées")),
+          h("div", { class: "card stat" }, h("b", {}, guests.length - nLocked), h("span", {}, "Libres"))),
+        h("div", { class: "note" }, "Une VM ou un CT verrouillé ne peut plus être supprimé par les modérateurs. Ils peuvent toujours le démarrer, l'arrêter, s'y connecter et le configurer. La protection Proxmox est aussi activée : pour le supprimer vous-même, déverrouillez-le d'abord."),
+        h("div", { class: "bar" }, h("h2", {}, "Verrou des VM / CT"),
+          h("button", { class: "btn pri", onclick: async () => {
+            if (!confirm("Verrouiller toutes les VM et CT ?")) return;
+            try { const r = await api("POST", "/api/admin/guests/lock_all", {}); toast(r.count + " verrouillée(s)", "ok"); viewAdmin("guests"); }
+            catch (x) { toast(x.message, "bad"); viewAdmin("guests"); } } }, "🔒 Tout verrouiller")),
+        h("div", { class: "card table-wrap" }, guests.length ? h("table", {}, h("thead", {}, h("tr", {}, ["ID", "Nom", "Type", "Nœud", "Statut", "Verrou", ""].map((x) => h("th", {}, x)))),
+          h("tbody", {}, guests.map((g) => h("tr", {}, h("td", {}, g.vmid), h("td", {}, g.name || "—"), h("td", {}, g.type === "qemu" ? "VM" : "CT"), h("td", {}, g.node),
+            h("td", {}, h("span", { class: "badge " + (g.status === "running" ? "ok" : "off") }, g.status === "running" ? "En marche" : "Arrêtée")),
+            h("td", {}, h("span", { class: "badge " + (g.locked ? "ok" : "wait") }, g.locked ? "🔒 Verrouillée" : "Libre")),
+            h("td", {}, h("button", { class: "btn sm " + (g.locked ? "bad" : "pri"), onclick: () => toggle(g) }, g.locked ? "Déverrouiller" : "Verrouiller"))))))
+          : h("div", { class: "empty" }, "Aucune VM ni CT.")));
+      return;
+    }
     if (tab === "ips") {
       const w = await api("GET", "/api/admin/whitelist");
       const ip = h("input", { placeholder: "203.0.113.5 ou 10.0.0.0/24", value: w.your_ip });
@@ -221,7 +248,8 @@ async function viewTech() {
         h("thead", {}, h("tr", {}, ["ID", "Nom", "Type", "Nœud", "Statut", "vCPU", "RAM", "Disque", "Uptime", ""].map((x) => h("th", {}, x)))),
         h("tbody", {}, vms.map((v) => h("tr", {},
           h("td", {}, v.vmid), h("td", {}, v.name || "—"), h("td", {}, v.type === "qemu" ? "VM" : "CT"), h("td", {}, v.node),
-          h("td", {}, h("span", { class: "badge " + (v.status === "running" ? "ok" : "off") }, v.status === "running" ? "En marche" : "Arrêtée")),
+          h("td", {}, h("span", { class: "badge " + (v.status === "running" ? "ok" : "off") }, v.status === "running" ? "En marche" : "Arrêtée"),
+            v.locked ? h("span", { class: "badge", title: "Verrouillée par l'administrateur : suppression impossible" }, " 🔒") : null),
           h("td", {}, v.maxcpu), h("td", {}, gb(v.maxmem)), h("td", {}, gb(v.maxdisk)), h("td", {}, dur(v.uptime)),
           h("td", {}, h("div", { class: "row-actions" }, v.status === "running"
             ? [h("button", { class: "btn sm", onclick: () => doAct(v, "shutdown", "Arrêt") }, "Arrêter"),
