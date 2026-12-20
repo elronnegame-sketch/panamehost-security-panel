@@ -57,6 +57,7 @@ Si le pare-feu Proxmox est actif, autorisez le port TCP 8009 (Datacenter > Firew
 - Création de techniciens avec mot de passe de votre choix (ou généré), activation / désactivation, changement de mot de passe, suppression.
 - Whitelist d'IP pour le compte root : interrupteur activer/désactiver, ajout d'IP possible même désactivée, refuse de s'activer si votre IP n'y figure pas.
 - **Verrou des VM / CT** (onglet *VM / CT*) : verrouiller / déverrouiller chaque VM ou CT, ou tout verrouiller d'un clic. Verrouillée, une VM ne peut plus être supprimée par les modérateurs (ils gardent démarrer, arrêter, console, config) et la protection Proxmox est activée. Les nouveaux modérateurs héritent automatiquement des verrous existants.
+- **Pool d'IP** (onglet *Pool d'IP*) : collez le bloc entier (`203.0.113.0/24`, `198.51.100.10-50`, ou des IP une par ligne), il se découpe tout seul. Adresse réseau, broadcast et passerelle sont retirées ; masque et passerelle sont détectés depuis le réseau du Proxmox. Le portail scanne qui utilise quoi : config des VM/CT, IP réelles des CT allumés et des VM avec agent invité, IP de l'hôte, cache ARP. Filtres Toutes / Libres / Utilisées, et liste des IP utilisées hors pool. Les modérateurs voient le pool et choisissent une IP libre à la création d'un CT.
 - Journal d'audit de toutes les actions.
 
 **Techniciens (rôle unique « Modérateur »)**

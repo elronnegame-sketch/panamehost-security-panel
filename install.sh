@@ -63,6 +63,9 @@ MOD_PRIVS="VM.Audit VM.Console VM.PowerMgmt VM.Snapshot VM.Config.CPU VM.Config.
 SVC_PRIVS="VM.Allocate VM.Audit VM.Config.CPU VM.Config.Memory VM.Config.Disk VM.Config.Network VM.Config.Options VM.Config.CDROM VM.Config.HWType Datastore.Allocate Datastore.AllocateSpace Datastore.Audit Sys.Audit SDN.Use"
 pveum role add PanameModerateur --privs "$MOD_PRIVS" 2>/dev/null || pveum role modify PanameModerateur --privs "$MOD_PRIVS"
 pveum role add "$SVC_ROLE" --privs "$SVC_PRIVS" 2>/dev/null || pveum role modify "$SVC_ROLE" --privs "$SVC_PRIVS"
+# Pool d'IP : lecture des IP via l'agent invité (PVE 9 : VM.GuestAgent.Audit, PVE 8 : VM.Monitor)
+pveum role modify "$SVC_ROLE" --privs "VM.GuestAgent.Audit" --append 1 >/dev/null 2>&1 \
+  || pveum role modify "$SVC_ROLE" --privs "VM.Monitor" --append 1 >/dev/null 2>&1 || true
 pveum user list --output-format json | grep -q "\"$SVC_USER\"" || pveum user add "$SVC_USER" --comment "Service PanameHost (pas de connexion)"
 pveum acl modify / --users "$SVC_USER" --roles "$SVC_ROLE"
 pveum user token remove "$SVC_USER" "$TOKEN_NAME" 2>/dev/null || true

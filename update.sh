@@ -22,6 +22,10 @@ install -m 644 "$TMP"/static/* "$APP/static/"
 install -m 755 -o root -g root "$TMP/update.sh" /usr/local/sbin/panamehost-update
 install -m 755 -o root -g root "$TMP/reset-whitelist.sh" /usr/local/sbin/panamehost-reset-whitelist
 
+# Pool d'IP : lecture des IP via l'agent invité des VM (PVE 9 : VM.GuestAgent.Audit, PVE 8 : VM.Monitor)
+pveum role modify PanameService --privs "VM.GuestAgent.Audit" --append 1 >/dev/null 2>&1 \
+  || pveum role modify PanameService --privs "VM.Monitor" --append 1 >/dev/null 2>&1 || true
+
 # Ré-applique le rôle des modérateurs (création native activée sauf si désactivée dans le panel)
 BASE="VM.Audit VM.Console VM.PowerMgmt VM.Snapshot VM.Config.CPU VM.Config.Memory VM.Config.Disk VM.Config.Network VM.Config.Options VM.Config.CDROM Datastore.Audit Sys.Audit Pool.Audit"
 CREATE="VM.Allocate VM.Config.HWType Datastore.AllocateSpace Datastore.AllocateTemplate SDN.Use"

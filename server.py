@@ -174,6 +174,11 @@ def init_db():
             created_by TEXT NOT NULL, created_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS ip_pool(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, ip TEXT NOT NULL UNIQUE,
+            prefix INTEGER NOT NULL, gateway TEXT NOT NULL DEFAULT '', label TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL, created_at INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS locks(
             vmid INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
             locked_by TEXT NOT NULL, locked_at INTEGER NOT NULL
@@ -831,20 +836,269 @@ def h_ct_create(c):
         raise ApiError(400, "Ressources hors limites (max %d vCPU, %d Mo, %d Go)" % (lim["cores"], lim["memory_mb"], lim["disk_gb"]))
     password = b.get("password")
     check_password(password)
-    for attempt in range(2):
-        vmid = int(pve("GET", "/cluster/nextid", token=True))
-        params = {"vmid": vmid, "hostname": host, "ostemplate": tpl, "rootfs": "%s:%d" % (storage, disk),
-                  "cores": cores, "memory": mem, "swap": 512, "password": password, "unprivileged": 1,
-                  "net0": "name=eth0,bridge=%s,ip=dhcp" % bridge, "tags": "panamehost"}
-        try:
-            pve("POST", "/nodes/%s/lxc" % node, params, token=True, timeout=60)
-            break
-        except ApiError as e:
-            if attempt == 0 and "already exists" in e.msg:
+    ip_id = b.get("ip_id")
+    with CT_LOCK:  # évite que deux modérateurs prennent la même IP du pool en même temps
+        net0 = "name=eth0,bridge=%s,ip=dhcp" % bridge
+        chosen = ""
+        if ip_id not in (None, "", "dhcp"):
+            try:
+                ip_id = int(ip_id)
+            except (TypeError, ValueError):
+                raise ApiError(400, "IP invalide")
+            conn = db()
+            row = conn.execute("SELECT * FROM ip_pool WHERE id=?", (ip_id,)).fetchone()
+            conn.close()
+            if not row:
+                raise ApiError(404, "IP absente du pool")
+            if row["ip"] in scan_used(force=True):
+                raise ApiError(409, "L'IP %s est déjà utilisée, choisissez-en une autre" % row["ip"])
+            v6 = ipaddress.ip_address(row["ip"]).version == 6
+            chosen = row["ip"]
+            net0 = "name=eth0,bridge=%s,%s=%s/%d" % (bridge, "ip6" if v6 else "ip", row["ip"], row["prefix"])
+            if row["gateway"]:
+                net0 += ",%s=%s" % ("gw6" if v6 else "gw", row["gateway"])
+        for attempt in range(2):
+            vmid = int(pve("GET", "/cluster/nextid", token=True))
+            params = {"vmid": vmid, "hostname": host, "ostemplate": tpl, "rootfs": "%s:%d" % (storage, disk),
+                      "cores": cores, "memory": mem, "swap": 512, "password": password, "unprivileged": 1,
+                      "net0": net0, "tags": "panamehost"}
+            try:
+                pve("POST", "/nodes/%s/lxc" % node, params, token=True, timeout=60)
+                break
+            except ApiError as e:
+                if attempt == 0 and "already exists" in e.msg:
+                    continue
+                raise
+        SCAN["at"] = 0  # le prochain affichage du pool re-scanne
+    audit(c.sess["userid"], "ct_create", "lxc/%d" % vmid, c.ip, (host + " " + chosen).strip())
+    return 200, {"ok": True, "vmid": vmid, "ip": chosen}
+
+
+# ------------------------------------------------------------ pool d'IP
+# On colle un bloc (CIDR, plage, IP seules) : il est découpé tout seul en IP, sans adresse réseau,
+# broadcast ni passerelle. La passerelle est trouvée seule depuis le réseau des nœuds Proxmox.
+# Le scan regarde : config des VM/CT, IP réelles (CT allumés, VM avec agent), IP de l'hôte, cache ARP.
+SCAN_TTL = 60
+SCAN = {"at": 0, "used": {}}
+SCAN_LOCK = threading.Lock()
+CT_LOCK = threading.Lock()
+POOL_MAX_ADD = 4096
+
+
+def _ip_ok(s):
+    try:
+        a = ipaddress.ip_address(str(s).split("/")[0].split("%")[0].strip())
+    except ValueError:
+        return None
+    if a.is_loopback or a.is_link_local or a.is_unspecified or a.is_multicast:
+        return None
+    return str(a)
+
+
+def _kv(s):
+    out = {}
+    for part in str(s).split(","):
+        k, _, v = part.partition("=")
+        out[k.strip()] = v.strip()
+    return out
+
+
+def ip_key(s):
+    a = ipaddress.ip_address(s)
+    return (a.version, int(a))
+
+
+def node_networks():
+    """Réseaux des nœuds : [(ip_interface, passerelle ou None)] — sert à trouver la passerelle seule."""
+    out = []
+    for n in pve("GET", "/nodes", token=True) or []:
+        node = str(n.get("node", ""))
+        if n.get("status") != "online" or not NODE_RE.match(node):
+            continue
+        for itf in pve("GET", "/nodes/%s/network" % node, token=True) or []:
+            for cidr_k, gw_k in (("cidr", "gateway"), ("cidr6", "gateway6")):
+                if itf.get(cidr_k):
+                    try:
+                        out.append((ipaddress.ip_interface(itf[cidr_k]), itf.get(gw_k) or None))
+                    except ValueError:
+                        pass
+    return out
+
+
+def scan_used(force=False):
+    with SCAN_LOCK:
+        if not force and time.time() - SCAN["at"] < SCAN_TTL:
+            return SCAN["used"]
+        used = {}
+
+        def mark(ip, g, source):
+            ip = _ip_ok(ip)
+            if ip and ip not in used:
+                used[ip] = {"vmid": g.get("vmid") if g else None, "name": (g or {}).get("name", ""),
+                            "type": (g or {}).get("type", ""), "source": source}
+
+        for net, _gw in node_networks():
+            mark(str(net.ip), None, "hôte Proxmox")
+        for g in pve("GET", "/cluster/resources?type=vm", token=True) or []:
+            node, typ, vmid = str(g.get("node", "")), g.get("type"), g.get("vmid")
+            if typ not in ("qemu", "lxc") or not isinstance(vmid, int) or not NODE_RE.match(node):
                 continue
-            raise
-    audit(c.sess["userid"], "ct_create", "lxc/%d" % vmid, c.ip, host)
-    return 200, {"ok": True, "vmid": vmid}
+            base = "/nodes/%s/%s/%d" % (node, typ, vmid)
+            try:
+                cfg = pve("GET", base + "/config", token=True) or {}
+            except ApiError:
+                cfg = {}
+            for k, v in cfg.items():
+                if (typ == "lxc" and re.match(r"^net\d+$", k)) or (typ == "qemu" and re.match(r"^ipconfig\d+$", k)):
+                    kv = _kv(v)
+                    for key in ("ip", "ip6"):
+                        if kv.get(key) and kv[key] not in ("dhcp", "manual", "auto"):
+                            mark(kv[key], g, "config")
+            if g.get("status") != "running":
+                continue
+            try:
+                if typ == "lxc":
+                    for itf in pve("GET", base + "/interfaces", token=True, timeout=8) or []:
+                        if itf.get("name") != "lo":
+                            for key in ("inet", "inet6"):
+                                if itf.get(key):
+                                    mark(itf[key], g, "en direct")
+                elif str(cfg.get("agent", "0")).split(",")[0] in ("1", "enabled=1"):
+                    res = pve("GET", base + "/agent/network-get-interfaces", token=True, timeout=8) or {}
+                    for itf in res.get("result", []) or []:
+                        if itf.get("name") != "lo":
+                            for a in itf.get("ip-addresses", []) or []:
+                                mark(a.get("ip-address", ""), g, "agent invité")
+            except ApiError:
+                pass
+        try:
+            with open("/proc/net/arp") as f:
+                for line in f.read().splitlines()[1:]:
+                    p = line.split()
+                    if len(p) >= 4 and p[2] != "0x0" and p[3] != "00:00:00:00:00:00":
+                        mark(p[0], None, "vue sur le réseau (ARP)")
+        except OSError:
+            pass
+        SCAN["at"], SCAN["used"] = time.time(), used
+        return used
+
+
+def expand_entry(e):
+    """Une ligne -> (liste d'IP, réseau du bloc ou None). Accepte CIDR, plage a-b, plage courte a-50, IP seule."""
+    e = e.strip()
+    if not e:
+        return [], None
+    try:
+        if "/" in e:
+            net = ipaddress.ip_network(e, strict=False)
+            if net.num_addresses > POOL_MAX_ADD + 2:
+                raise ApiError(400, "Bloc %s trop grand (max %d IP par ajout)" % (e, POOL_MAX_ADD))
+            hosts = list(net.hosts()) if net.num_addresses > 2 else list(net)
+            return [str(a) for a in hosts], net
+        if "-" in e:
+            a_s, _, b_s = e.partition("-")
+            a = ipaddress.ip_address(a_s.strip())
+            b_s = b_s.strip()
+            if a.version == 4 and b_s.isdigit():
+                b_s = ".".join(str(a).split(".")[:3] + [b_s])
+            b = ipaddress.ip_address(b_s)
+            if a.version != b.version or int(b) < int(a):
+                raise ApiError(400, "Plage invalide : " + e)
+            if int(b) - int(a) + 1 > POOL_MAX_ADD:
+                raise ApiError(400, "Plage %s trop grande (max %d IP par ajout)" % (e, POOL_MAX_ADD))
+            return [str(ipaddress.ip_address(i)) for i in range(int(a), int(b) + 1)], None
+        return [str(ipaddress.ip_address(e))], None
+    except ValueError:
+        raise ApiError(400, "Entrée invalide : " + e)
+
+
+def h_pool_add(c):
+    text = str(c.body.get("entries", ""))
+    if not text.strip() or len(text) > 20000:
+        raise ApiError(400, "Collez un bloc d'IP (ex. 203.0.113.0/24)")
+    label = str(c.body.get("label", "")).strip()[:60]
+    force_gw = str(c.body.get("gateway", "")).strip()
+    if force_gw and not _ip_ok(force_gw):
+        raise ApiError(400, "Passerelle invalide")
+    try:
+        nets = node_networks()
+    except ApiError:
+        nets = []
+    items = []  # (ip, prefix, gateway)
+    for line in text.replace(";", "\n").replace(",", "\n").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        ips, block = expand_entry(line)
+        for ip in ips:
+            a = ipaddress.ip_address(ip)
+            prefix, gw = (block.prefixlen if block else None), (force_gw or None)
+            for itf, ngw in nets:  # IP dans un réseau du Proxmox -> masque et passerelle de ce réseau
+                if itf.version == a.version and a in itf.network:
+                    prefix = prefix or itf.network.prefixlen
+                    gw = gw or ngw
+                    break
+            if not gw and block and block.num_addresses > 2:
+                for itf, ngw in nets:  # passerelle du Proxmox située dans le bloc collé
+                    if ngw and ipaddress.ip_address(ngw).version == a.version and ipaddress.ip_address(ngw) in block:
+                        gw = ngw
+                        break
+            prefix = prefix or (32 if a.version == 4 else 128)
+            items.append((ip, prefix, gw or ""))
+    if len(items) > POOL_MAX_ADD:
+        raise ApiError(400, "Trop d'IP d'un coup (max %d)" % POOL_MAX_ADD)
+    gws = {i[2] for i in items if i[2]}
+    conn = db()
+    added = 0
+    for ip, prefix, gw in items:
+        if ip in gws:  # on n'ajoute jamais la passerelle elle-même
+            continue
+        cur = conn.execute("INSERT OR IGNORE INTO ip_pool(ip,prefix,gateway,label,created_by,created_at) VALUES(?,?,?,?,?,?)",
+                           (ip, prefix, gw, label, c.sess["userid"], int(time.time())))
+        added += cur.rowcount
+    conn.commit()
+    conn.close()
+    SCAN["at"] = 0
+    audit(c.sess["userid"], "pool_add", "%d IP" % added, c.ip, text[:200])
+    return 200, {"ok": True, "added": added, "skipped": len(items) - added}
+
+
+def h_pool_delete(c):
+    ids = c.body.get("ids")
+    if not isinstance(ids, list) or not ids or len(ids) > POOL_MAX_ADD:
+        raise ApiError(400, "Sélection invalide")
+    try:
+        ids = [int(i) for i in ids]
+    except (TypeError, ValueError):
+        raise ApiError(400, "Sélection invalide")
+    conn = db()
+    n = 0
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        n += conn.execute("DELETE FROM ip_pool WHERE id IN (%s)" % ",".join("?" * len(chunk)), chunk).rowcount
+    conn.commit()
+    conn.close()
+    audit(c.sess["userid"], "pool_delete", "%d IP" % n, c.ip)
+    return 200, {"ok": True, "deleted": n}
+
+
+def h_pool(c):
+    force = (c.query.get("refresh") or [""])[0] == "1" and time.time() - SCAN["at"] > 10
+    used = scan_used(force)
+    conn = db()
+    rows = [dict(r) for r in conn.execute("SELECT id,ip,prefix,gateway,label FROM ip_pool")]
+    conn.close()
+    in_pool = set()
+    for r in rows:
+        in_pool.add(r["ip"])
+        r["used_by"] = used.get(r["ip"])
+    rows.sort(key=lambda r: ip_key(r["ip"]))
+    out = {"ips": rows, "scanned_at": int(SCAN["at"])}
+    if c.sess["role"] == "admin":
+        outside = [dict(ip=ip, **u) for ip, u in used.items() if ip not in in_pool and u["vmid"]]
+        outside.sort(key=lambda r: ip_key(r["ip"]))
+        out["outside"] = outside
+    return 200, out
 
 
 # (méthode, chemin) -> (fonction, niveau d'accès)
@@ -872,6 +1126,10 @@ ROUTES = {
     ("GET", "/api/meta"): (h_meta, "tech"),
     ("POST", "/api/vms/create"): (h_vm_create, "tech"),
     ("POST", "/api/ct/create"): (h_ct_create, "tech"),
+    ("GET", "/api/ippool"): (h_pool, "tech"),
+    ("GET", "/api/admin/ippool"): (h_pool, "admin"),
+    ("POST", "/api/admin/ippool/add"): (h_pool_add, "admin"),
+    ("POST", "/api/admin/ippool/delete"): (h_pool_delete, "admin"),
 }
 # NB : aucune route de suppression de VM, aucune route de changement de rôle.
 
