@@ -119,7 +119,13 @@ def pve(method, path, data=None, ticket=None, csrf=None, token=False, timeout=25
                 msg = j["message"]
         except Exception:
             pass
-        raise ApiError(e.code if e.code in (400, 401, 403, 404, 500) else 502, str(msg).strip())
+        status = e.code if e.code in (400, 401, 403, 404, 500) else 502
+        log.warning("PVE %s %s -> %s %s", method, path.split("?")[0], e.code, str(msg).strip()[:200])
+        if token and status in (401, 403):
+            # erreur du compte de service : ce n'est PAS une session expirée de l'utilisateur
+            status = 502
+            msg = "Compte de service du portail refusé par Proxmox (%s) : %s" % (e.code, str(msg).strip())
+        raise ApiError(status, str(msg).strip())
     except (urlerr.URLError, OSError, ValueError):
         raise ApiError(502, "Proxmox injoignable")
 
