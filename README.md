@@ -28,6 +28,14 @@ curl -fsSL https://raw.githubusercontent.com/elronnegame-sketch/panamehost-secur
 curl -fsSL https://raw.githubusercontent.com/elronnegame-sketch/panamehost-security-panel/main/install.sh | bash -s -- --port 9000
 ```
 
+## Mise à jour (1 commande)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/elronnegame-sketch/panamehost-security-panel/main/update.sh | bash
+```
+
+Une fois installé, la commande courte `panamehost-update` fait la même chose. Elle ne touche ni aux utilisateurs, ni à la base, ni à la whitelist, ni à la configuration : elle remplace seulement le code et redémarre le service.
+
 ## Commandes utiles (en root sur le PVE)
 
 | Action | Commande |
@@ -35,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/elronnegame-sketch/panamehost-secur
 | Statut du portail | `systemctl status panamehost` |
 | Logs en direct | `journalctl -u panamehost -f` |
 | Redémarrer | `systemctl restart panamehost` |
-| Mise à jour | relancer la commande d'installation (données conservées) |
+| Mise à jour | `panamehost-update` (données et réglages conservés) |
 | Whitelist IP bloquée | `panamehost-reset-whitelist` |
 | Désinstaller | `bash <(curl -fsSL https://raw.githubusercontent.com/elronnegame-sketch/panamehost-security-panel/main/uninstall.sh)` |
 | Désinstaller + tout purger | même commande avec `--purge` à la fin |
@@ -60,7 +68,7 @@ Si le pare-feu Proxmox est actif, autorisez le port TCP 8009 (Datacenter > Firew
 - Rôle **fixe** `PanameModerateur`, sans `VM.Allocate` (pas de suppression), sans `Sys.Modify`, `Permissions.Modify`, `User.Modify`. Aucune route de changement de rôle ; il est ré-imposé à chaque connexion admin.
 - Proxmox lie création et suppression de VM au même droit : le portail crée donc les VM via un compte de service interne. Il n'existe aucune route de suppression de VM.
 - Durcissement du système (par défaut) : comptes Linux non-root → `nologin` (sauvegarde dans `/etc/panamehost/shells-backup.txt`), `su` et `sudo` réservés à root, SSH limité à root sans forwarding avec 3 essais max.
-- Service systemd isolé sous utilisateur dédié, cookies `HttpOnly` / `Secure` / `SameSite=Strict`, protection CSRF, sessions liées à l'IP, verrouillage 5 minutes après 5 échecs, mots de passe de 12 caractères minimum, TLS 1.2+.
+- Service systemd isolé sous utilisateur dédié, cookies `HttpOnly` / `Secure` / `SameSite=Strict`, protection CSRF, sessions liées à l'IP, verrouillage 3 minutes après 5 échecs de connexion, mots de passe de 12 caractères minimum, TLS 1.2+.
 - Base SQLite : registre des techniciens, journal d'audit, réglages.
 
 ## Limites

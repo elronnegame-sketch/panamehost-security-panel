@@ -239,7 +239,7 @@ def locked(key):
 def add_fail(key):
     with FLOCK:
         c = FAILS.get(key, (0, 0))[0] + 1
-        FAILS[key] = (c, time.time() + 300 if c >= 5 else 0)
+        FAILS[key] = (c, time.time() + 180 if c >= 5 else 0)
 
 
 def clear_fail(key):
@@ -331,7 +331,7 @@ def h_login(c):
 
     kip, ku = "ip:" + c.ip, "u:" + userid
     if locked(kip) or locked(ku):
-        raise ApiError(429, "Trop de tentatives, réessayez dans 5 minutes")
+        raise ApiError(429, "Trop de tentatives, réessayez dans 3 minutes")
     try:
         d = pve("POST", "/access/ticket", {"username": userid, "password": password})
     except ApiError as e:

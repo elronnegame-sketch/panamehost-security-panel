@@ -44,6 +44,7 @@ install -d -m 755 -o root -g root "$APP" "$APP/static"
 install -m 644 "$SRC/server.py" "$APP/server.py"
 install -m 644 "$SRC"/static/* "$APP/static/"
 install -m 755 -o root -g root "$SRC/reset-whitelist.sh" /usr/local/sbin/panamehost-reset-whitelist
+install -m 755 -o root -g root "$SRC/update.sh" /usr/local/sbin/panamehost-update
 install -d -m 750 -o root -g panamehost "$ETC" "$ETC/tls"
 install -d -m 700 -o panamehost -g panamehost "$VAR"
 
