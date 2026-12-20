@@ -60,7 +60,8 @@ Si le pare-feu Proxmox est actif, autorisez le port TCP 8009 (Datacenter > Firew
 
 **Techniciens (rôle unique « Modérateur »)**
 - Voir les VPS, démarrer, arrêter, redémarrer, console, créer de nouvelles **VM** et de nouveaux **conteneurs (CT)** depuis le portail.
-- Impossible : supprimer une VM, changer un rôle, toucher à l'hôte, aux utilisateurs ou aux permissions.
+- Interrupteur **« Création native »** (onglet Utilisateurs) : activé, les boutons *Create VM* / *Create CT* de l'interface Proxmox fonctionnent pour les modérateurs, mais Proxmox lie création et suppression au même droit (`VM.Allocate`) : ils peuvent alors aussi supprimer. Désactivé (par défaut), la création passe par le portail et la suppression est impossible. Dans tous les cas : jamais de shell sur le PVE.
+- Impossible (création native désactivée) : supprimer une VM, changer un rôle, toucher à l'hôte, aux utilisateurs ou aux permissions.
 
 ## Sécurité
 

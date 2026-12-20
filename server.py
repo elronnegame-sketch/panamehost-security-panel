@@ -50,7 +50,12 @@ ROLE_PRIVS = (
     "Datastore.Audit Sys.Audit Pool.Audit"
 )
 
-USERNAME_RE = re.compile(r"^[a-z][a-z0-9._-]{2,31}$")
+# Droits ajoutés quand la « création native » est activée (boutons Create VM / Create CT de Proxmox).
+# VM.Allocate est le droit unique de création ET de suppression côté Proxmox : l'activer permet aussi de
+# supprimer. Dans tous les cas : aucun Sys.Console / Sys.Modify => pas de shell sur le PVE.
+ROLE_PRIVS_CREATE = " VM.Allocate VM.Config.HWType Datastore.AllocateSpace Datastore.AllocateTemplate SDN.Use"
+
+USERNAME_RE =re.compile(r"^[a-z][a-z0-9._-]{2,31}$")
 RESERVED = {"root", "admin", "administrator", "panamehost-svc", "pveadmin"}
 NODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$")
 IDENT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
@@ -200,6 +205,17 @@ def wl_rows():
     rows = [dict(r) for r in conn.execute("SELECT * FROM ip_whitelist ORDER BY id")]
     conn.close()
     return rows
+
+
+def native_create_enabled():
+    conn = db()
+    r = conn.execute("SELECT value FROM settings WHERE key='native_create'").fetchone()
+    conn.close()
+    return bool(r and r["value"] == "1")
+
+
+def role_privs():
+    return ROLE_PRIVS + (ROLE_PRIVS_CREATE if native_create_enabled() else "")
 
 
 def wl_enabled():
@@ -358,9 +374,9 @@ def h_login(c):
         try:  # le rôle est ré-imposé à chaque connexion admin : aucune dérive possible
             roles = pve("GET", "/access/roles", ticket=s["ticket"])
             if any(r.get("roleid") == ROLE_ID for r in roles or []):
-                pve("PUT", "/access/roles/" + ROLE_ID, {"privs": ROLE_PRIVS}, s["ticket"], s["pve_csrf"])
+                pve("PUT", "/access/roles/" + ROLE_ID, {"privs": role_privs()}, s["ticket"], s["pve_csrf"])
             else:
-                pve("POST", "/access/roles", {"roleid": ROLE_ID, "privs": ROLE_PRIVS}, s["ticket"], s["pve_csrf"])
+                pve("POST", "/access/roles", {"roleid": ROLE_ID, "privs": role_privs()}, s["ticket"], s["pve_csrf"])
         except ApiError as e:
             log.warning("ensure role: %s", e.msg)
     else:
@@ -485,6 +501,24 @@ def h_user_delete(c):
     conn.close()
     kill_user_sessions(r["userid"])
     audit(c.sess["userid"], "user_delete", r["userid"], c.ip)
+    return 200, {"ok": True}
+
+
+def h_settings(c):
+    return 200, {"native_create": native_create_enabled()}
+
+
+def h_native_create(c):
+    on = bool(c.body.get("enabled"))
+    s = c.sess
+    # applique tout de suite au rôle Proxmox (le rôle reste identique pour tous les techniciens)
+    privs = ROLE_PRIVS + (ROLE_PRIVS_CREATE if on else "")
+    pve("PUT", "/access/roles/" + ROLE_ID, {"privs": privs}, s["ticket"], s["pve_csrf"])
+    conn = db()
+    conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('native_create',?)", ("1" if on else "0",))
+    conn.commit()
+    conn.close()
+    audit(s["userid"], "native_create_on" if on else "native_create_off", ROLE_ID, c.ip)
     return 200, {"ok": True}
 
 
@@ -695,6 +729,8 @@ ROUTES = {
     ("POST", "/api/admin/users/password"): (h_user_password, "admin"),
     ("POST", "/api/admin/users/delete"): (h_user_delete, "admin"),
     ("GET", "/api/admin/audit"): (h_audit, "admin"),
+    ("GET", "/api/admin/settings"): (h_settings, "admin"),
+    ("POST", "/api/admin/settings/native_create"): (h_native_create, "admin"),
     ("GET", "/api/admin/whitelist"): (h_wl_list, "admin"),
     ("POST", "/api/admin/whitelist/toggle"): (h_wl_toggle, "admin"),
     ("POST", "/api/admin/whitelist/add"): (h_wl_add, "admin"),
