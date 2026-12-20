@@ -174,6 +174,10 @@ def init_db():
             created_by TEXT NOT NULL, created_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS locks(
+            vmid INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
+            locked_by TEXT NOT NULL, locked_at INTEGER NOT NULL
+        );
         """
     )
     c.commit()
@@ -379,6 +383,10 @@ def h_login(c):
                 pve("POST", "/access/roles", {"roleid": ROLE_ID, "privs": role_privs()}, s["ticket"], s["pve_csrf"])
         except ApiError as e:
             log.warning("ensure role: %s", e.msg)
+        try:
+            ensure_lock_role(s)
+        except ApiError as e:
+            log.warning("ensure lock role: %s", e.msg)
     else:
         conn = db()
         conn.execute("UPDATE users SET last_login=? WHERE userid=?", (int(time.time()), userid))
@@ -436,6 +444,13 @@ def h_user_create(c):
         try:
             pve("PUT", "/access/acl", {"path": "/", "roles": ROLE_ID, "users": userid, "propagate": 1},
                 s["ticket"], s["pve_csrf"])
+            # le nouveau modérateur hérite immédiatement des verrous existants
+            locks = locked_ids()
+            if locks:
+                ensure_lock_role(s)
+                for vmid in sorted(locks):
+                    pve("PUT", "/access/acl", {"path": "/vms/%d" % vmid, "roles": LOCK_ROLE, "users": userid,
+                                               "propagate": 1}, s["ticket"], s["pve_csrf"])
         except ApiError:
             try:
                 pve("DELETE", "/access/users/" + uid_q(userid), None, s["ticket"], s["pve_csrf"])
@@ -593,14 +608,128 @@ def h_audit(c):
 def h_vms(c):
     s = c.sess
     res = pve("GET", "/cluster/resources?type=vm", ticket=s["ticket"]) or []
+    locks = locked_ids()
     out = []
     for r in res:
         if r.get("template"):
             continue
         out.append({k: r.get(k) for k in ("vmid", "name", "node", "type", "status", "cpu", "maxcpu",
                                           "mem", "maxmem", "maxdisk", "uptime")})
+        out[-1]["locked"] = r.get("vmid") in locks
     out.sort(key=lambda x: x["vmid"] or 0)
     return 200, {"vms": out}
+
+
+# ------------------------------------------------------ verrou VM / CT
+# Verrouiller = pour chaque modérateur, ACL sur /vms/<id> avec le rôle PanameVerrou (sans VM.Allocate).
+# Dans Proxmox, une ACL utilisateur sur un chemin plus précis REMPLACE celle héritée de « / » :
+# le modérateur garde la gestion (démarrer, console, config) mais perd la suppression sur cette VM.
+# La « protection » Proxmox est aussi activée (bloque la suppression, même par root, jusqu'au déverrouillage).
+LOCK_ROLE = "PanameVerrou"
+
+
+def ensure_lock_role(s):
+    roles = pve("GET", "/access/roles", ticket=s["ticket"]) or []
+    if any(r.get("roleid") == LOCK_ROLE for r in roles):
+        pve("PUT", "/access/roles/" + LOCK_ROLE, {"privs": ROLE_PRIVS}, s["ticket"], s["pve_csrf"])
+    else:
+        pve("POST", "/access/roles", {"roleid": LOCK_ROLE, "privs": ROLE_PRIVS}, s["ticket"], s["pve_csrf"])
+
+
+def locked_ids():
+    conn = db()
+    r = {x["vmid"] for x in conn.execute("SELECT vmid FROM locks")}
+    conn.close()
+    return r
+
+
+def tech_userids():
+    conn = db()
+    r = [x["userid"] for x in conn.execute("SELECT userid FROM users")]
+    conn.close()
+    return r
+
+
+def all_guests(s):
+    return [g for g in (pve("GET", "/cluster/resources?type=vm", ticket=s["ticket"]) or [])
+            if g.get("type") in ("qemu", "lxc") and isinstance(g.get("vmid"), int) and NODE_RE.match(str(g.get("node", "")))]
+
+
+def apply_lock(s, g, on):
+    vmid = g["vmid"]
+    users = tech_userids()
+    if users:
+        data = {"path": "/vms/%d" % vmid, "roles": LOCK_ROLE, "users": ",".join(users), "propagate": 1}
+        if not on:
+            data["delete"] = 1
+        pve("PUT", "/access/acl", data, s["ticket"], s["pve_csrf"])
+    pve("PUT", "/nodes/%s/%s/%d/config" % (g["node"], g["type"], vmid), {"protection": 1 if on else 0},
+        s["ticket"], s["pve_csrf"])
+    conn = db()
+    if on:
+        conn.execute("INSERT OR REPLACE INTO locks(vmid,name,locked_by,locked_at) VALUES(?,?,?,?)",
+                     (vmid, str(g.get("name", ""))[:80], s["userid"], int(time.time())))
+    else:
+        conn.execute("DELETE FROM locks WHERE vmid=?", (vmid,))
+    conn.commit()
+    conn.close()
+
+
+def h_guests(c):
+    guests = all_guests(c.sess)
+    locks = locked_ids()
+    present = {g["vmid"] for g in guests}
+    stale = locks - present
+    if stale:  # VM supprimée par root : on nettoie le verrou pour ne pas bloquer la réutilisation de l'ID
+        users = tech_userids()
+        conn = db()
+        for vmid in stale:
+            if users:
+                try:
+                    pve("PUT", "/access/acl", {"path": "/vms/%d" % vmid, "roles": LOCK_ROLE, "users": ",".join(users),
+                                               "delete": 1}, c.sess["ticket"], c.sess["pve_csrf"])
+                except ApiError as e:
+                    log.warning("nettoyage verrou %d: %s", vmid, e.msg)
+            conn.execute("DELETE FROM locks WHERE vmid=?", (vmid,))
+        conn.commit()
+        conn.close()
+    out = [{"vmid": g["vmid"], "name": g.get("name", ""), "node": g["node"], "type": g["type"],
+            "status": g.get("status", ""), "locked": g["vmid"] in locks} for g in guests if not g.get("template")]
+    out.sort(key=lambda x: x["vmid"])
+    return 200, {"guests": out}
+
+
+def h_lock(c):
+    try:
+        vmid = int(c.body.get("vmid"))
+    except (TypeError, ValueError):
+        raise ApiError(400, "VMID invalide")
+    on = bool(c.body.get("locked"))
+    g = next((x for x in all_guests(c.sess) if x["vmid"] == vmid), None)
+    if not g:
+        raise ApiError(404, "VM / CT introuvable")
+    ensure_lock_role(c.sess)
+    apply_lock(c.sess, g, on)
+    audit(c.sess["userid"], "lock" if on else "unlock", "%s/%d" % (g["type"], vmid), c.ip, str(g.get("name", "")))
+    return 200, {"ok": True}
+
+
+def h_lock_all(c):
+    ensure_lock_role(c.sess)
+    locks = locked_ids()
+    n, errors = 0, []
+    for g in all_guests(c.sess):
+        if g.get("template") or g["vmid"] in locks:
+            continue
+        try:
+            apply_lock(c.sess, g, True)
+            n += 1
+        except ApiError as e:
+            errors.append("%d: %s" % (g["vmid"], e.msg))
+    audit(c.sess["userid"], "lock_all", str(n), c.ip, "; ".join(errors)[:300])
+    if errors:
+        raise ApiError(500, "%d verrouillée(s), erreurs : %s" % (n, "; ".join(errors)[:300]))
+    return 200, {"ok": True, "count": n}
 
 
 def h_vm_action(c):
@@ -729,6 +858,9 @@ ROUTES = {
     ("POST", "/api/admin/users/password"): (h_user_password, "admin"),
     ("POST", "/api/admin/users/delete"): (h_user_delete, "admin"),
     ("GET", "/api/admin/audit"): (h_audit, "admin"),
+    ("GET", "/api/admin/guests"): (h_guests, "admin"),
+    ("POST", "/api/admin/guests/lock"): (h_lock, "admin"),
+    ("POST", "/api/admin/guests/lock_all"): (h_lock_all, "admin"),
     ("GET", "/api/admin/settings"): (h_settings, "admin"),
     ("POST", "/api/admin/settings/native_create"): (h_native_create, "admin"),
     ("GET", "/api/admin/whitelist"): (h_wl_list, "admin"),

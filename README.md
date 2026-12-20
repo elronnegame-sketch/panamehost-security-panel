@@ -56,6 +56,7 @@ Si le pare-feu Proxmox est actif, autorisez le port TCP 8009 (Datacenter > Firew
 - Connexion avec les identifiants root Proxmox, vérifiés par l'API Proxmox, jamais stockés.
 - Création de techniciens avec mot de passe de votre choix (ou généré), activation / désactivation, changement de mot de passe, suppression.
 - Whitelist d'IP pour le compte root : interrupteur activer/désactiver, ajout d'IP possible même désactivée, refuse de s'activer si votre IP n'y figure pas.
+- **Verrou des VM / CT** (onglet *VM / CT*) : verrouiller / déverrouiller chaque VM ou CT, ou tout verrouiller d'un clic. Verrouillée, une VM ne peut plus être supprimée par les modérateurs (ils gardent démarrer, arrêter, console, config) et la protection Proxmox est activée. Les nouveaux modérateurs héritent automatiquement des verrous existants.
 - Journal d'audit de toutes les actions.
 
 **Techniciens (rôle unique « Modérateur »)**
