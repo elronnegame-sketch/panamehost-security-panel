@@ -26,6 +26,12 @@ const ICONS = {
   plus: "M12 5v14M5 12h14",
   logout: "M9 21H5V3h4M16 17l5-5-5-5M21 12H9",
   term: "M4 17l6-5-6-5M12 19h8",
+  zap: "M13 2L3 14h9l-1 8 10-12h-9z",
+  info: "M12 16v-4M12 8h.01M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18",
+  check: "M20 6L9 17l-5-5",
+  ban: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18M5.7 5.7l12.6 12.6",
+  activity: "M22 12h-4l-3 9L9 3l-3 9H2",
+  power: "M12 2v10M18.4 6.6a9 9 0 1 1-12.8 0",
 };
 function icon(name) {
   const NS = "http://www.w3.org/2000/svg";
@@ -74,7 +80,12 @@ function page(title, sub, actions) {
     actions && actions.length ? h("div", { class: "page-actions" }, actions) : null);
 }
 function metrics(items) {
-  return h("div", { class: "metrics" }, items.map(([v, l]) => h("div", { class: "metric" }, h("span", { class: "metric-v" }, v), h("span", { class: "metric-l" }, l))));
+  return h("div", { class: "metrics" }, items.map(([v, l, ic]) => h("div", { class: "metric" },
+    ic ? h("span", { class: "chip" }, icon(ic)) : null,
+    h("div", {}, h("span", { class: "metric-v" }, v), h("span", { class: "metric-l" }, l)))));
+}
+function callout(kids, kind) {
+  return h("div", { class: "callout " + (kind || "") }, icon("info"), h("div", {}, kids));
 }
 function table(headers, rows, emptyText) {
   if (!rows.length) return h("div", { class: "panel" }, h("div", { class: "empty" }, emptyText));
@@ -83,9 +94,10 @@ function table(headers, rows, emptyText) {
     h("thead", {}, h("tr", {}, headers.map((x, i) => h("th", { class: i === last && x === "" ? "ta-r" : null }, x)))),
     h("tbody", {}, rows.map((cells) => h("tr", {}, cells.map((c, i) => h("td", { class: i === last && headers[last] === "" ? "ta-r" : null }, val(c))))))));
 }
-function setting(title, desc, on, onToggle) {
+function setting(title, desc, on, onToggle, ic) {
   const sw = h("button", { class: "switch", role: "switch", "aria-checked": on ? "true" : "false", "aria-label": title, onclick: onToggle });
-  return h("div", { class: "setting" }, h("div", {}, h("div", { class: "setting-t" }, title), h("div", { class: "setting-d" }, desc)), sw);
+  return h("div", { class: "setting" }, h("div", { class: "setting-l" }, ic ? h("span", { class: "chip" }, icon(ic)) : null,
+    h("div", {}, h("div", { class: "setting-t" }, title), h("div", { class: "setting-d" }, desc))), sw);
 }
 function btn(label, opts) {
   opts = opts || {};
@@ -157,14 +169,23 @@ function viewLogin() {
     try { await api("POST", "/api/login", { mode, username: user.value, password: pass.value }); pass.value = ""; boot(); }
     catch (x) { err.textContent = x.message; submit.disabled = false; }
   } }, h("div", { class: "seg" }, tTech, tAdmin), uLabel, user, h("label", { for: "p" }, "Mot de passe"), pass, err, submit);
+  const feat = (ic, t, d) => h("div", { class: "feat" }, h("span", { class: "chip" }, icon(ic)), h("div", {}, h("b", {}, t), d));
   $app.replaceChildren(h("div", { class: "login" },
-    h("div", { class: "login-box" },
+    h("div", { class: "login-hero" },
       h("div", { class: "brand" }, h("span", { class: "brand-mark" }, "PH"),
         h("div", {}, h("div", { class: "brand-name" }, "PanameHost"), h("div", { class: "brand-sub" }, "Panneau de sécurité"))),
+      h("div", {},
+        h("h2", {}, "Votre infrastructure Proxmox, sous contrôle."),
+        h("p", {}, "Comptes modérateurs, verrouillage des machines, pool d'IP et pare-feu XDP, réunis au même endroit."),
+        h("div", { class: "feats" },
+          feat("shield", "Accès cloisonnés", "Aucun shell ni compte root pour les modérateurs."),
+          feat("lock", "Machines verrouillées", "La suppression est bloquée sur les VPS sensibles."),
+          feat("zap", "Anti-DDoS XDP", "Filtrage des attaques avant la pile réseau du serveur."))),
+      h("div", { class: "login-foot mono" }, location.host)),
+    h("div", { class: "login-pane" }, h("div", { class: "login-box" },
       h("h1", {}, "Connexion"),
       h("p", {}, "Accès réservé au personnel autorisé. Toutes les actions sont journalisées."),
-      form),
-    h("div", { class: "login-foot mono" }, location.host)));
+      form))));
   user.focus();
 }
 
@@ -173,14 +194,15 @@ async function viewAdmin(tab) {
   tab = tab || "users";
   const go = (t) => () => viewAdmin(t);
   const nav = ["Gestion", ["users", "Utilisateurs", "users", go("users")], ["guests", "Machines", "server", go("guests")], ["pool", "Pool d'IP", "globe", go("pool")],
-    "Sécurité", ["ips", "Whitelist root", "shield", go("ips")], ["audit", "Journal", "list", go("audit")]];
+    "Sécurité", ["xdp", "Pare-feu XDP", "zap", go("xdp")], ["ips", "Whitelist root", "shield", go("ips")], ["audit", "Journal", "list", go("audit")]];
   const content = h("div", { class: "content" }, h("div", { class: "empty" }, "Chargement…"));
   $app.replaceChildren(shell(nav, tab, content));
-  const render = (...kids) => content.replaceChildren(...kids);
+  const render = (...kids) => content.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
   try {
     if (tab === "users") return render(...await adminUsers());
     if (tab === "guests") return render(...await adminGuests());
     if (tab === "pool") return render(...await adminPool());
+    if (tab === "xdp") return render(...await adminXdp());
     if (tab === "ips") return render(...await adminWhitelist());
     if (tab === "audit") return render(...await adminAudit());
   } catch (x) { render(h("div", { class: "panel" }, h("div", { class: "empty" }, x.message))); toast(x.message, "bad"); }
@@ -193,7 +215,7 @@ async function adminUsers() {
   return [
     page("Utilisateurs", "Comptes modérateurs créés dans Proxmox (realm pve). Aucun accès au shell ni au compte root.",
       [btn("Nouvel utilisateur", { cls: "btn-primary", icon: "plus", onclick: createUserModal })]),
-    metrics([[users.length, "comptes"], [act, "actifs"], [users.length - act, "désactivés"]]),
+    metrics([[users.length, "comptes", "users"], [act, "actifs", "check"], [users.length - act, "désactivés", "ban"]]),
     setting("Création de VM et CT dans Proxmox",
       "Active les boutons Create VM et Create CT de l'interface Proxmox pour les modérateurs. Proxmox lie la création et la suppression au même droit : une fois activé, ils peuvent aussi supprimer les machines qui ne sont pas verrouillées.",
       st.native_create, run(async () => {
@@ -228,13 +250,13 @@ async function adminGuests() {
         try { const r = await api("POST", "/api/admin/guests/lock_all", {}); toast(r.count + " machine(s) verrouillée(s)", "ok"); } catch (x) { toast(x.message, "bad"); }
         viewAdmin("guests");
       } })]),
-    metrics([[guests.length, "machines"], [nLocked, "verrouillées"], [guests.length - nLocked, "libres"]]),
+    metrics([[guests.length, "machines", "server"], [nLocked, "verrouillées", "lock"], [guests.length - nLocked, "libres", "unlock"]]),
     table(["ID", "Nom", "Type", "Nœud", "Statut", "Suppression", ""], guests.map((g) => [
       mono(g.vmid), g.name, kindLabel(g.type), g.node,
       status(g.status === "running" ? "on" : "", g.status === "running" ? "En marche" : "Arrêtée"),
       g.locked ? h("span", { class: "tag accent" }, icon("lock"), "Verrouillée") : h("span", { class: "muted" }, "Autorisée"),
       btn(g.locked ? "Déverrouiller" : "Verrouiller", { cls: "btn-sm", icon: g.locked ? "unlock" : "lock", onclick: toggle(g) })]), "Aucune VM ni CT sur ce serveur."),
-    h("p", { class: "callout" }, "La protection Proxmox est aussi activée sur les machines verrouillées : pour en supprimer une vous-même, déverrouillez-la d'abord."),
+    callout("La protection Proxmox est aussi activée sur les machines verrouillées : pour en supprimer une vous-même, déverrouillez-la d'abord."),
   ];
 }
 
@@ -260,6 +282,118 @@ async function adminPool() {
       [btn("Rescanner", { icon: "refresh", onclick: () => { state.poolRefresh = true; viewAdmin("pool"); } })]),
     form,
     poolTable(p, true),
+  ];
+}
+
+const XDP_STATS = [["pass", "Acceptés"], ["whitelist", "Whitelist"], ["blacklist", "Blacklist"], ["banned", "Sources bannies"],
+  ["rate", "Limite paquets/s"], ["syn", "Limite SYN"], ["udp", "Limite UDP"], ["icmp", "Limite ICMP"], ["amp", "Amplification UDP"],
+  ["tcpflags", "Drapeaux TCP invalides"], ["frag", "Fragments IP"], ["malformed", "Paquets malformés"], ["port_block", "Port bloqué"], ["port_limit", "Limite par port"]];
+const nf = (n) => n == null ? null : Number(n).toLocaleString("fr-FR");
+const left = (s) => s >= 3600 ? Math.floor(s / 3600) + " h " + Math.floor(s % 3600 / 60) + " min" : s >= 60 ? Math.floor(s / 60) + " min" : Math.max(0, Math.floor(s)) + " s";
+
+async function adminXdp() {
+  const d = await api("GET", "/api/admin/xdp");
+  const e = d.errors || {};
+  const reload = () => viewAdmin("xdp");
+  const post = async (url, body, ok) => { try { await api("POST", url, body); if (ok) toast(ok, "ok"); reload(); } catch (x) { toast(x.message, "bad"); } };
+  const head = page("Pare-feu XDP", "Protection anti-DDoS XDPGuard, appliquée sur la carte réseau avant la pile réseau du serveur : l'hôte et toutes les VM et CT sont protégés.",
+    [btn("Actualiser", { icon: "refresh", onclick: reload })]);
+  if (!d.status) {
+    return [head, callout([h("b", {}, "XDPGuard est injoignable. "), e.status || "", h("div", { class: "hint" }, "Installez XDPGuard sur le serveur, puis relancez la mise à jour du panneau.")], "warn")];
+  }
+  const st = d.status, cfg = d.cfg || {}, stats = d.stats || {};
+  const drops = XDP_STATS.slice(2).reduce((a, [k]) => a + (Number(stats[k]) || 0), 0);
+  const mode = Number(cfg.mode != null ? cfg.mode : st.mode);
+  const unsupported = (key) => e[key] ? callout([h("b", {}, "Pas encore disponible dans cette version de XDPGuard. "), h("span", { class: "muted" }, e[key])], "warn") : null;
+
+  /* mode */
+  const modeSeg = h("div", { class: "seg" }, [[0, "Désactivé"], [2, "Surveillance"], [1, "Actif"]].map(([m, t]) => h("button", { type: "button", class: mode === m ? "on" : "",
+    onclick: () => { if (m === mode) return; if (m === 1 && !confirm("Passer en mode Actif ? Les paquets suspects seront réellement bloqués.")) return; post("/api/admin/xdp/cfg", { values: { mode: m } }, "Mode : " + t); } }, t)));
+
+  /* règles par port */
+  const pPort = h("input", { class: "mono", type: "number", min: 1, max: 65535, placeholder: "25565", required: true });
+  const pProto = h("select", {}, h("option", { value: "tcp" }, "TCP"), h("option", { value: "udp" }, "UDP"), h("option", { value: "all" }, "TCP + UDP"));
+  const pAction = h("select", {}, h("option", { value: "limit" }, "Limiter"), h("option", { value: "block" }, "Bloquer"), h("option", { value: "allow" }, "Autoriser sans limite"));
+  const pPps = h("input", { type: "number", min: 1, value: 500 });
+  const ppsWrap = L("Paquets/s par IP source", pPps);
+  pAction.onchange = () => { ppsWrap.style.visibility = pAction.value === "limit" ? "visible" : "hidden"; };
+  const portForm = h("form", { class: "panel", onsubmit: (ev) => { ev.preventDefault(); post("/api/admin/xdp/port", { port: pPort.value, proto: pProto.value, action: pAction.value, pps: pPps.value }, "Règle enregistrée"); } },
+    h("div", { class: "panel-body" }, h("div", { class: "grid4" }, L("Port", pPort), L("Protocole", pProto), L("Action", pAction), ppsWrap),
+      h("div", { class: "form-end" }, h("button", { class: "btn btn-primary", type: "submit" }, icon("plus"), "Ajouter la règle"))));
+  const actionTag = (r) => r.action === "block" ? h("span", { class: "tag bad" }, icon("ban"), "Bloqué")
+    : r.action === "limit" ? h("span", { class: "tag accent" }, "Limité · " + nf(r.pps) + " p/s par source") : h("span", { class: "tag" }, icon("check"), "Autorisé sans limite");
+  const protoLabel = (p) => p === "all" ? "TCP + UDP" : String(p || "").toUpperCase();
+
+  /* limites par source */
+  const lim = [["pps", "Paquets/s"], ["syn", "SYN/s"], ["udp", "UDP/s"], ["icmp", "ICMP/s"], ["amp", "Réflexion UDP/s"], ["ban_sec", "Ban auto (secondes)"]];
+  const limIn = Object.fromEntries(lim.map(([k]) => [k, h("input", { type: "number", min: 0, value: cfg[k] != null ? cfg[k] : "" })]));
+  const frag = h("input", { type: "checkbox", checked: Number(cfg.drop_frag) === 1 });
+  const limForm = h("form", { class: "panel", onsubmit: (ev) => {
+    ev.preventDefault();
+    const values = { drop_frag: frag.checked ? 1 : 0 };
+    for (const [k] of lim) if (limIn[k].value !== "") values[k] = Number(limIn[k].value);
+    post("/api/admin/xdp/cfg", { values }, "Limites enregistrées");
+  } }, h("div", { class: "panel-body" },
+    h("div", { class: "grid3" }, lim.map(([k, t]) => L(t, limIn[k]))),
+    h("label", { class: "check" }, frag, "Jeter les fragments IP"),
+    h("div", { class: "hint" }, "Limites par IP source (par /64 en IPv6). 0 = pas de limite."),
+    h("div", { class: "form-end" }, h("button", { class: "btn btn-primary", type: "submit" }, "Enregistrer les limites"))));
+
+  /* whitelist / blacklist */
+  const listPanel = (kind, title, desc) => {
+    const items = d[kind] || [];
+    const input = h("input", { class: "mono", placeholder: "203.0.113.0/24", required: true });
+    return h("div", { class: "panel" },
+      h("div", { class: "panel-body" },
+        h("h3", { class: "setting-t" }, title), h("div", { class: "setting-d" }, desc),
+        e[kind] ? h("div", { class: "hint" }, e[kind]) : null,
+        h("form", { class: "inline list-add", onsubmit: (ev) => { ev.preventDefault(); post("/api/admin/xdp/lpm", { op: "add", kind, cidr: input.value }, "Ajouté à la " + title.toLowerCase()); } },
+          input, h("button", { class: "btn", type: "submit" }, icon("plus"), "Ajouter"))),
+      items.length ? h("div", { class: "table-wrap" }, h("table", {}, h("tbody", {}, items.map((c) => h("tr", {}, h("td", {}, mono(c)),
+        h("td", { class: "ta-r" }, btn("Retirer", { cls: "btn-sm btn-danger", onclick: () => post("/api/admin/xdp/lpm", { op: "del", kind, cidr: c }, "Retiré") })))))))
+        : h("div", { class: "empty" }, "Liste vide."));
+  };
+
+  /* bans */
+  const bIp = h("input", { class: "mono", placeholder: "198.51.100.7", required: true });
+  const bSec = h("input", { type: "number", min: 1, value: 3600 });
+  const bans = d.bans || [];
+
+  return [
+    head,
+    metrics([[st.loaded ? "Chargé" : "Non chargé", (st.iface ? st.iface + " · " : "") + (st.attach || "XDP"), "zap"],
+      [nf(stats.pass || 0), "paquets acceptés", "check"], [nf(drops), "paquets bloqués", "ban"], [bans.length, "bans actifs", "lock"]]),
+    h("div", { class: "setting" }, h("div", { class: "setting-l" }, h("span", { class: "chip" }, icon("shield")),
+      h("div", {}, h("div", { class: "setting-t" }, "Mode de protection"),
+        h("div", { class: "setting-d" }, "Surveillance : compte les attaques sans rien bloquer, idéal pour tester les réglages. Actif : bloque réellement."))), modeSeg),
+
+    h("h2", { class: "section" }, "Règles par port"),
+    h("p", { class: "section-sub" }, "Appliquées au port de destination : bloquer un port, limiter le débit par IP source, ou exempter un port des limites."),
+    unsupported("ports"),
+    portForm,
+    table(["Port", "Protocole", "Règle", ""], (d.ports || []).map((r) => [mono(r.port), protoLabel(r.proto), actionTag(r),
+      btn("Retirer", { cls: "btn-sm btn-danger", onclick: () => post("/api/admin/xdp/port_del", { port: r.port, proto: r.proto }, "Règle retirée") })]), "Aucune règle par port."),
+
+    h("h2", { class: "section" }, "Limites par IP source"),
+    h("p", { class: "section-sub" }, "Au-delà de ces seuils, les paquets sont jetés et la source peut être bannie automatiquement."),
+    limForm,
+
+    h("h2", { class: "section" }, "Listes d'adresses"),
+    h("p", { class: "section-sub" }, "La whitelist passe toujours, sans aucune limite. La blacklist est toujours bloquée."),
+    h("div", { class: "two" }, listPanel("whitelist", "Whitelist", "Adresses de confiance : monitoring, partenaires, vos bureaux."),
+      listPanel("blacklist", "Blacklist", "Adresses ou réseaux à bloquer en permanence.")),
+
+    h("h2", { class: "section" }, "Bans actifs"),
+    h("p", { class: "section-sub" }, "Sources bannies automatiquement ou à la main. Le ban expire tout seul."),
+    h("form", { class: "panel", onsubmit: (ev) => { ev.preventDefault(); post("/api/admin/xdp/ban", { op: "ban", ip: bIp.value, sec: bSec.value }, "Adresse bannie"); } },
+      h("div", { class: "panel-body" }, h("div", { class: "grid3" }, L("Adresse à bannir", bIp), L("Durée (secondes)", bSec),
+        h("div", {}, h("label", {}, " "), h("button", { class: "btn btn-primary", type: "submit" }, icon("ban"), "Bannir"))))),
+    table(["Adresse", "Expire dans", ""], bans.map((b) => [mono(b.ip), left(b.expires_in),
+      btn("Débannir", { cls: "btn-sm", onclick: () => post("/api/admin/xdp/ban", { op: "unban", ip: b.ip.split("/")[0] }, "Ban levé") })]), "Aucun ban actif."),
+
+    h("h2", { class: "section" }, "Compteurs"),
+    h("p", { class: "section-sub" }, "Totaux depuis le chargement de XDPGuard."),
+    table(["Compteur", "Paquets"], XDP_STATS.filter(([k]) => stats[k] != null).map(([k, t]) => [t, mono(nf(stats[k]))]), e.stats || "Aucun compteur."),
   ];
 }
 
@@ -313,13 +447,14 @@ function poolTable(p, admin) {
       onchange: (e) => { e.target.checked ? selected.add(r.id) : selected.delete(r.id); render(); } })] : []).concat([
       mono(r.ip), mono("/" + r.prefix), r.gateway ? mono(r.gateway) : null, r.label,
       status(r.used_by ? "bad" : "on", r.used_by ? "Utilisée" : "Libre"), usedBy(r.used_by), r.used_by ? r.used_by.source : null]));
-    wrap.replaceChildren(
-      metrics([[ips.length, "adresses dans le pool"], [ips.length - nUsed, "libres"], [nUsed, "utilisées"]]),
+    wrap.replaceChildren(...[
+      metrics([[ips.length, "adresses dans le pool", "globe"], [ips.length - nUsed, "libres", "check"], [nUsed, "utilisées", "activity"]]),
       h("div", { class: "toolbar" }, h("div", { class: "seg" }, fb("all", "Toutes"), fb("free", "Libres"), fb("used", "Utilisées")),
         h("div", { class: "toolbar-r" }, p.scanned_at ? "Scan du " + fmtDate(p.scanned_at) : null, del)),
       table(headers, rows, ips.length ? "Aucune adresse dans ce filtre." : "Le pool est vide." + (admin ? " Collez un bloc ci-dessus." : "")),
       admin && p.outside && p.outside.length ? [h("h2", { class: "section" }, "Adresses utilisées hors pool"),
-        table(["Adresse", "Utilisée par", "Détectée via"], p.outside.map((r) => [mono(r.ip), usedBy(r), r.source]), "")] : null);
+        table(["Adresse", "Utilisée par", "Détectée via"], p.outside.map((r) => [mono(r.ip), usedBy(r), r.source]), "")] : null,
+    ].flat().filter((k) => k != null && k !== false));
   };
   render();
   return wrap;
@@ -375,7 +510,7 @@ async function viewTech(tab) {
     content.replaceChildren(
       page("Machines", "VPS des clients. Les machines verrouillées par l'administrateur ne peuvent pas être supprimées.",
         [btn("Nouvelle VM", { cls: "btn-primary", icon: "plus", onclick: createVmModal }), btn("Nouveau CT", { icon: "plus", onclick: createCtModal })]),
-      metrics([[vms.length, "machines"], [run, "en marche"], [vms.length - run, "arrêtées"]]),
+      metrics([[vms.length, "machines", "server"], [run, "en marche", "activity"], [vms.length - run, "arrêtées", "power"]]),
       table(["ID", "Nom", "Type", "Nœud", "Statut", "vCPU", "RAM", "Disque", "Uptime", ""], vms.map((v) => [
         mono(v.vmid),
         h("span", { class: "name-cell" }, v.name || "—", v.locked ? h("span", { class: "tag", title: "Verrouillée par l'administrateur : suppression impossible" }, icon("lock"), "Verrouillée") : null),
@@ -386,7 +521,7 @@ async function viewTech(tab) {
           ? [btn("Console", { cls: "btn-sm", icon: "term", href: consoleUrl(v) }),
              btn("Redémarrer", { cls: "btn-sm", onclick: act(v, "reboot", "Redémarrage") }),
              btn("Arrêter", { cls: "btn-sm", onclick: act(v, "shutdown", "Arrêt") }),
-             btn("Forcer l'arrêt", { cls: "btn-sm btn-danger", onclick: () => { if (confirm("Couper brutalement " + (v.name || v.vmid) + " ?")) act(v, "stop", "Arrêt forcé")(); } })]
+             btn("Forcer", { cls: "btn-sm btn-danger", onclick: () => { if (confirm("Couper brutalement " + (v.name || v.vmid) + " ?")) act(v, "stop", "Arrêt forcé")(); } })]
           : btn("Démarrer", { cls: "btn-sm", onclick: act(v, "start", "Démarrage") }))]), "Aucune machine visible."));
   } catch (x) { content.replaceChildren(h("div", { class: "panel" }, h("div", { class: "empty" }, x.message))); toast(x.message, "bad"); }
 }
@@ -462,7 +597,7 @@ async function boot() {
     state.me = me; state.csrf = me.csrf;
     me.role === "admin" ? viewAdmin() : viewTech();
   } catch (x) {
-    $app.replaceChildren(h("div", { class: "login" }, h("div", { class: "login-box" }, h("h1", {}, "Service indisponible"), h("p", {}, x.message))));
+    $app.replaceChildren(h("div", { class: "login-solo" }, h("div", { class: "login-box" }, h("h1", {}, "Service indisponible"), h("p", {}, x.message))));
   }
 }
 boot();
